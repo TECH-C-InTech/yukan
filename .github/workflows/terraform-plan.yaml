@@ -94,3 +94,16 @@ jobs:
         with:
           action: plan
           github_token: ${{ github.token }}
+
+  plan-status:
+    needs:
+      - setup
+      - plan
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail if setup or plan failed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
