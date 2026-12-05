@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -99,7 +98,6 @@ func run(ctx context.Context, args []string) error {
 		},
 	}
 
-	ctx = summary.WithSummaryStart(ctx, time.Now())
 	ctx = notifier.WithTarget(ctx, req.TargetName)
 
 	result, err := service.Run(ctx, req)

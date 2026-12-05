@@ -16,30 +16,6 @@ import (
 	"yukan/internal/notifier"
 )
 
-type summaryContextKey string
-
-const summaryStartKey summaryContextKey = "summary-start"
-
-// WithSummaryStart stores the workflow trigger timestamp in the provided context.
-func WithSummaryStart(ctx context.Context, start time.Time) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, summaryStartKey, start)
-}
-
-func workflowStartFromContext(ctx context.Context) time.Time {
-	if ctx == nil {
-		return time.Now()
-	}
-	if value := ctx.Value(summaryStartKey); value != nil {
-		if ts, ok := value.(time.Time); ok && !ts.IsZero() {
-			return ts
-		}
-	}
-	return time.Now()
-}
-
 // ErrNoHighlights は対象期間にメッセージがあるのにハイライトを作れず、投稿しなかったことを示す。
 var ErrNoHighlights = errors.New("no highlights to publish")
 
@@ -96,7 +72,7 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 
 // Generate produces a summary result for the target guild.
 func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
-	result := Result{WorkflowStart: workflowStartFromContext(ctx)}
+	result := Result{WorkflowStart: time.Now()}
 
 	ctx = notifier.WithTarget(ctx, req.TargetName)
 
