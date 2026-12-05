@@ -7,7 +7,7 @@ resource "google_service_account" "run" {
 resource "google_service_account" "scheduler" {
   account_id   = "yukan-scheduler"
   display_name = "yukan Cloud Scheduler invoker"
-  description  = "Cloud Scheduler から Cloud Run を OIDC で起動する"
+  description  = "Cloud Scheduler から Cloud Run Job を起動する"
 }
 
 resource "google_service_account" "deployer" {
