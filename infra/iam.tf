@@ -13,6 +13,16 @@ resource "google_cloud_run_v2_service_iam_binding" "invoker" {
   )
 }
 
+resource "google_cloud_run_v2_job_iam_binding" "invoker" {
+  for_each = google_cloud_run_v2_job.yukan
+
+  name     = each.value.name
+  location = each.value.location
+  role     = "roles/run.invoker"
+
+  members = [google_service_account.scheduler.member]
+}
+
 # CD (yukan-deployer@): イメージ push + Cloud Run デプロイのみ
 resource "google_project_iam_member" "deployer_run_developer" {
   project = var.project_id
