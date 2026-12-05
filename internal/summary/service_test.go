@@ -281,8 +281,8 @@ func TestRunFailsWhenNoHighlights(t *testing.T) {
 	svc.Publisher = pub
 
 	result, err := svc.Run(t.Context(), Request{GuildID: "g", ChannelID: "ch1"})
-	if !errors.Is(err, ErrNoHighlights) {
-		t.Fatalf("Run error = %v, want ErrNoHighlights", err)
+	if !errors.Is(err, errNoHighlights) {
+		t.Fatalf("Run error = %v, want errNoHighlights", err)
 	}
 	if result.Posted || pub.channelID != "" {
 		t.Error("nothing should be published without highlights")

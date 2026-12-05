@@ -16,8 +16,7 @@ import (
 	"yukan/internal/notifier"
 )
 
-// ErrNoHighlights は対象期間にメッセージがあるのにハイライトを作れず、投稿しなかったことを示す。
-var ErrNoHighlights = errors.New("no highlights to publish")
+var errNoHighlights = errors.New("no highlights to publish")
 
 // MessageCollector は要約対象メッセージの収集を抽象化する (テストでフェイクを注入する)。
 type MessageCollector interface {
@@ -57,7 +56,7 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 			return result, nil
 		}
 		s.error(ctx, fmt.Sprintf("ハイライトが無いため投稿しませんでした (target=%s channel=%s)", req.TargetName, req.ChannelID))
-		return result, ErrNoHighlights
+		return result, errNoHighlights
 	}
 	if s.Publisher == nil {
 		return result, fmt.Errorf("publisher is not configured")
