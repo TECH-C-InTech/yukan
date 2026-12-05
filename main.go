@@ -98,11 +98,9 @@ func run(ctx context.Context, args []string) error {
 		},
 	}
 
-	result, err := service.Run(ctx, req)
-	if err != nil {
+	if _, err := service.Run(ctx, req); err != nil {
 		return fmt.Errorf("target %q: %w", req.TargetName, err)
 	}
-	slog.InfoContext(ctx, "daily summary finished", "target", req.TargetName, "posted", result.Posted)
 	return nil
 }
 
