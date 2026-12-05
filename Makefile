@@ -1,7 +1,7 @@
 .PHONY: run test lint vet fmt
 
 run:
-	go run .
+	go run . -target dev
 
 test:
 	go test ./... -race -cover
