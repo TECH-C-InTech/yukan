@@ -46,6 +46,7 @@ type Service struct {
 
 // Run は夕刊を生成し、公開可能なら req.ChannelID へ投稿まで行う。
 func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
+	ctx = notifier.WithTarget(ctx, req.TargetName)
 	result, err := s.Generate(ctx, req)
 	if err != nil {
 		return result, err
@@ -73,8 +74,6 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 // Generate produces a summary result for the target guild.
 func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 	result := Result{WorkflowStart: time.Now()}
-
-	ctx = notifier.WithTarget(ctx, req.TargetName)
 
 	if req.GuildID == "" {
 		return result, fmt.Errorf("guild id is required")

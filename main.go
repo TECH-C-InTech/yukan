@@ -98,8 +98,6 @@ func run(ctx context.Context, args []string) error {
 		},
 	}
 
-	ctx = notifier.WithTarget(ctx, req.TargetName)
-
 	result, err := service.Run(ctx, req)
 	if err != nil {
 		return fmt.Errorf("target %q: %w", req.TargetName, err)
