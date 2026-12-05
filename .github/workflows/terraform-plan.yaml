@@ -9,6 +9,9 @@ concurrency:
 
 permissions: {}
 
+env:
+  TF_CLI_ARGS_plan: "-lock-timeout=10m"
+
 jobs:
   setup:
     runs-on: ubuntu-latest
@@ -94,3 +97,16 @@ jobs:
         with:
           action: plan
           github_token: ${{ github.token }}
+
+  plan-status:
+    needs:
+      - setup
+      - plan
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail if setup or plan failed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

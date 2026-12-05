@@ -63,6 +63,8 @@ gcloud run services update-traffic discord-yukan --region asia-northeast1 --proj
 - action 名は `plan` / `apply`
 - `available_providers` に使用プロバイダの登録が必要
 - `.terraform.lock.hcl` は `terraform providers lock -platform=...` で全プラットフォーム分をコミットしておく (CI からの push 権限が不要になる)
-- **plan ワークフローの完了前にマージしない** — apply は PR の plan 結果 (Artifact) をそのまま適用するため、plan 未完了でマージすると `Artifact not found` で落ちる。ブランチ保護で plan を必須チェックにするのが確実
+- **plan ワークフローの完了前にマージしない** — apply は PR の plan 結果 (Artifact) をそのまま適用するため、plan 未完了でマージすると `Artifact not found` で落ちる。必須チェックの `plan-status` が plan の完了を待つ (plan が要らない PR では skipped を成功として返す)
 - 作成に失敗して tainted になった Cloud Run サービスは `deletion_protection` の鶏卵問題で replace できない → `terraform untaint` して in-place 更新に切り替える
+- **インフラの PR は1本ずつマージし、apply の完了を待ってから次の PR を Update branch する** — apply は PR で作った plan をそのまま適用するため、main が先に進んだ古い plan は stale として拒否される。アプリだけの PR はこの制限なくマージしてよい
+- plan と apply が同時に走っても、`-lock-timeout=10m` で state のロックが空くのを待つ
 - apply SA へのロール付与とそのロールを使う操作を同じ apply に入れると IAM 伝播ラグで失敗する → 次の PR で再適用すれば通る

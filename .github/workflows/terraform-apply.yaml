@@ -14,6 +14,7 @@ permissions: {}
 
 env:
   TFACTION_IS_APPLY: "true"
+  TF_CLI_ARGS_apply: "-lock-timeout=10m"
 
 jobs:
   setup:
