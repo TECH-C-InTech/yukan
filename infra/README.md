@@ -37,10 +37,11 @@ gcloud scheduler jobs pause yukan-daily-summary-stg --location asia-northeast1 -
 
 ## ロールバック
 
-アプリの不具合時は、Job のイメージを直前の SHA タグに戻す:
+アプリの不具合時は、Job のイメージを直前の SHA タグに戻す。イメージのタグは main のマージコミットの SHA (フル桁) なので、今のイメージを確かめてから、その1つ前にデプロイされたマージコミットを選ぶ:
 
 ```bash
-gcloud artifacts docker images list asia-northeast1-docker.pkg.dev/yukan-discord-bot/yukan-bot/discord-yukan --include-tags --sort-by=~UPDATE_TIME --limit 5
+gcloud run jobs describe discord-yukan --region asia-northeast1 --project yukan-discord-bot --format='value(spec.template.spec.template.spec.containers[0].image)'
+gcloud artifacts docker images list asia-northeast1-docker.pkg.dev/yukan-discord-bot/yukan-bot/discord-yukan --include-tags --filter='tags:*' --sort-by=~UPDATE_TIME --limit 5 --format='table(tags,updateTime)'
 gcloud run jobs update discord-yukan --image asia-northeast1-docker.pkg.dev/yukan-discord-bot/yukan-bot/discord-yukan:<SHA> --region asia-northeast1 --project yukan-discord-bot
 ```
 
