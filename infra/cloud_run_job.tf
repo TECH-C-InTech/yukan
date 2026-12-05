@@ -1,4 +1,3 @@
-# 夕刊の投稿先。チャンネル ID は秘匿情報ではないためここで管理する
 variable "summary_targets" {
   description = "YUKAN_SUMMARY_TARGETS に渡す投稿先定義"
   type = map(object({
