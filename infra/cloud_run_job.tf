@@ -1,3 +1,28 @@
+# 夕刊の投稿先。チャンネル ID は秘匿情報ではないためここで管理する
+variable "summary_targets" {
+  description = "YUKAN_SUMMARY_TARGETS に渡す投稿先定義"
+  type = map(object({
+    guild_id        = string
+    source_guild_id = string
+    channel_id      = string
+    log_channel_id  = string
+  }))
+  default = {
+    prod = {
+      guild_id        = "1239827951667908668"
+      source_guild_id = "1239827951667908668"
+      channel_id      = "1418904371579719710"
+      log_channel_id  = "1430142792314650764"
+    }
+    dev = {
+      guild_id        = "1239827951667908668"
+      source_guild_id = "1239827951667908668"
+      channel_id      = "1578637997547458652"
+      log_channel_id  = "1578796847080677507"
+    }
+  }
+}
+
 locals {
   jobs = {
     prod = {
