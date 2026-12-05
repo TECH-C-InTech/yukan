@@ -59,8 +59,6 @@ resource "google_cloud_run_v2_service" "yukan" {
   location = var.region
   ingress  = "INGRESS_TRAFFIC_ALL"
 
-  # Cloud Run Jobs への移行 (#60) で Service を削除するため、保護を外しておく。
-  # Terraform は削除時に state 上の値を見るので、削除とは別の apply で先に false にする必要がある
   deletion_protection = false
 
   template {
