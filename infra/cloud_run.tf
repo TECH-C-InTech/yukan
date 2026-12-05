@@ -59,8 +59,7 @@ resource "google_cloud_run_v2_service" "yukan" {
   location = var.region
   ingress  = "INGRESS_TRAFFIC_ALL"
 
-  # stg は一時環境で enable_staging=false により破棄されるため保護しない
-  deletion_protection = each.key == "prod"
+  deletion_protection = false
 
   template {
     service_account                  = google_service_account.run.email
