@@ -29,8 +29,8 @@ variable "summary_targets" {
     dev = {
       guild_id        = "1239827951667908668"
       source_guild_id = "1239827951667908668"
-      channel_id      = "1417771223433351170"
-      log_channel_id  = "1417771223433351170"
+      channel_id      = "1578637997547458652"
+      log_channel_id  = "1578796847080677507"
     }
   }
 }
