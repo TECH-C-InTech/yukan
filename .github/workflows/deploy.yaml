@@ -55,9 +55,17 @@ jobs:
       - name: Push image
         run: docker push "$IMAGE:${{ github.sha }}"
 
-      - name: Deploy to prod
+      - name: Update stg job
         run: |
-          gcloud run deploy discord-yukan \
+          gcloud run jobs update discord-yukan-stg \
+            --image "$IMAGE:${{ github.sha }}" \
+            --region asia-northeast1 \
+            --project yukan-discord-bot \
+            --quiet
+
+      - name: Update prod job
+        run: |
+          gcloud run jobs update discord-yukan \
             --image "$IMAGE:${{ github.sha }}" \
             --region asia-northeast1 \
             --project yukan-discord-bot \

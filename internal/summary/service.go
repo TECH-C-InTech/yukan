@@ -3,6 +3,7 @@ package summary
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -15,29 +16,7 @@ import (
 	"yukan/internal/notifier"
 )
 
-type summaryContextKey string
-
-const summaryStartKey summaryContextKey = "summary-start"
-
-// WithSummaryStart stores the workflow trigger timestamp in the provided context.
-func WithSummaryStart(ctx context.Context, start time.Time) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, summaryStartKey, start)
-}
-
-func workflowStartFromContext(ctx context.Context) time.Time {
-	if ctx == nil {
-		return time.Now()
-	}
-	if value := ctx.Value(summaryStartKey); value != nil {
-		if ts, ok := value.(time.Time); ok && !ts.IsZero() {
-			return ts
-		}
-	}
-	return time.Now()
-}
+var errNoHighlights = errors.New("no highlights to publish")
 
 // MessageCollector は要約対象メッセージの収集を抽象化する (テストでフェイクを注入する)。
 type MessageCollector interface {
@@ -66,16 +45,18 @@ type Service struct {
 
 // Run は夕刊を生成し、公開可能なら req.ChannelID へ投稿まで行う。
 func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
+	ctx = notifier.WithTarget(ctx, req.TargetName)
 	result, err := s.Generate(ctx, req)
 	if err != nil {
 		return result, err
 	}
-	if strings.TrimSpace(result.Content) == "" {
-		return result, nil
-	}
 	if !result.Publishable {
-		s.error(ctx, fmt.Sprintf("夕刊ポストをスキップしました (target=%s channel=%s)", req.TargetName, req.ChannelID))
-		return result, nil
+		if result.MessageCount == 0 {
+			s.info(ctx, fmt.Sprintf("対象期間のメッセージが無いため投稿しません (target=%s)", req.TargetName))
+			return result, nil
+		}
+		s.error(ctx, fmt.Sprintf("ハイライトが無いため投稿しませんでした (target=%s channel=%s)", req.TargetName, req.ChannelID))
+		return result, errNoHighlights
 	}
 	if s.Publisher == nil {
 		return result, fmt.Errorf("publisher is not configured")
@@ -91,9 +72,7 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 
 // Generate produces a summary result for the target guild.
 func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
-	result := Result{WorkflowStart: workflowStartFromContext(ctx)}
-
-	ctx = notifier.WithTarget(ctx, req.TargetName)
+	result := Result{WorkflowStart: time.Now()}
 
 	if req.GuildID == "" {
 		return result, fmt.Errorf("guild id is required")
@@ -191,6 +170,7 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 	result.Content = content
 	result.Embeds = embeds
 	result.Highlights = highlights
+	result.MessageCount = collectorResult.TotalMessages
 	result.Publishable = len(embeds) > 0
 
 	s.info(ctx, fmt.Sprintf("出力準備完了 (文字数=%d, 累計%s)", utf8.RuneCountInString(result.Content), formatDuration(time.Since(workflowStart))))

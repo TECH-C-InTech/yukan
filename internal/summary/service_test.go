@@ -251,10 +251,11 @@ func TestRunPublishes(t *testing.T) {
 	}
 }
 
-func TestRunSkipsWhenNotPublishable(t *testing.T) {
+func TestRunSkipsWhenNoMessages(t *testing.T) {
 	collector := &fakeCollector{result: CollectorResult{FallbackText: "静かな一日"}}
 	pub := &fakePublisher{}
-	svc := newTestService(collector, &fakeSummarizer{}, &fakeNotifier{})
+	note := &fakeNotifier{}
+	svc := newTestService(collector, &fakeSummarizer{}, note)
 	svc.Publisher = pub
 
 	result, err := svc.Run(t.Context(), Request{GuildID: "g", ChannelID: "ch1"})
@@ -262,7 +263,32 @@ func TestRunSkipsWhenNotPublishable(t *testing.T) {
 		t.Fatalf("Run error = %v", err)
 	}
 	if result.Posted || pub.channelID != "" {
-		t.Error("nothing should be published when not publishable")
+		t.Error("nothing should be published when there are no messages")
+	}
+	if len(note.errors) != 0 {
+		t.Errorf("no messages is not an error: %v", note.errors)
+	}
+}
+
+func TestRunFailsWhenNoHighlights(t *testing.T) {
+	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1}}
+	summarizer := &fakeSummarizer{responses: []func() (string, error){
+		func() (string, error) { return "", errors.New("gemini down") },
+	}}
+	pub := &fakePublisher{}
+	note := &fakeNotifier{}
+	svc := newTestService(collector, summarizer, note)
+	svc.Publisher = pub
+
+	result, err := svc.Run(t.Context(), Request{GuildID: "g", ChannelID: "ch1"})
+	if !errors.Is(err, errNoHighlights) {
+		t.Fatalf("Run error = %v, want errNoHighlights", err)
+	}
+	if result.Posted || pub.channelID != "" {
+		t.Error("nothing should be published without highlights")
+	}
+	if len(note.errors) == 0 {
+		t.Error("operators should be notified")
 	}
 }
 

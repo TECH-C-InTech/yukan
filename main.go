@@ -3,15 +3,12 @@ package main
 
 import (
 	"context"
-	"errors"
+	"flag"
 	"fmt"
-	"log"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -21,26 +18,32 @@ import (
 	"yukan/internal/logging"
 	"yukan/internal/notifier"
 	"yukan/internal/summary"
-	"yukan/internal/tasks"
 )
 
 func main() {
 	slog.SetDefault(slog.New(logging.NewHandler()))
-	if err := run(); err != nil {
-		// 初期化失敗は即終了する。Cloud Run 側でリビジョンが unhealthy になり、
-		// 壊れたデプロイが「健康な503」に見える事故を防ぐ
-		log.Fatalf("startup failed: %v", err)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:])
+	stop()
+	if err != nil {
+		slog.Error("daily summary failed", "error", err)
+		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("yukan", flag.ContinueOnError)
+	targetFlag := flags.String("target", "", "投稿先のターゲット名 (省略時は YUKAN_DEFAULT_TARGET)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config load failed: %w", err)
 	}
 
-	// gateway (WebSocket) は開かず REST のみ使用する。起動が即時になり、
-	// スケールゼロ運用と噛み合う
 	session, err := discordgo.New("Bot " + cfg.DiscordToken)
 	if err != nil {
 		return fmt.Errorf("failed to create Discord session: %w", err)
@@ -51,7 +54,12 @@ func run() error {
 		return err
 	}
 
-	geminiClient, err := gemini.New(context.Background(), cfg.GeminiAPIKey)
+	req, err := buildRequest(cfg, *targetFlag, botID)
+	if err != nil {
+		return err
+	}
+
+	geminiClient, err := gemini.New(ctx, cfg.GeminiAPIKey)
 	if err != nil {
 		return err
 	}
@@ -90,49 +98,24 @@ func run() error {
 		},
 	}
 
-	mux := tasks.NewMux(tasks.Config{
-		Session:        session,
-		BotID:          botID,
-		SummaryService: service,
-		Notifier:       note,
-		Targets:        cfg.Targets,
-		DefaultTarget:  cfg.DefaultTarget,
-	})
-
-	// Cloud Run 上ではリクエストのトレース ID をログに載せる
-	handler := logging.HTTPMiddleware(os.Getenv("GOOGLE_CLOUD_PROJECT"), mux)
-
-	server := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		// WriteTimeout は設定しない: 要約は数分かかり、
-		// 上限は Cloud Run の timeout と Scheduler の attempt_deadline が担保する
-	}
-
-	serverErrors := make(chan error, 1)
-	go func() {
-		slog.Info("http server listening", "port", cfg.Port)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErrors <- err
-		}
-	}()
-
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case err := <-serverErrors:
-		return err
-	case <-stop:
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("graceful shutdown failed: %w", err)
+	if _, err := service.Run(ctx, req); err != nil {
+		return fmt.Errorf("target %q: %w", req.TargetName, err)
 	}
 	return nil
+}
+
+func buildRequest(cfg config.Config, targetName, botID string) (summary.Request, error) {
+	if targetName == "" {
+		targetName = cfg.DefaultTarget
+	}
+	target, ok := cfg.Targets[targetName]
+	if !ok {
+		return summary.Request{}, fmt.Errorf("unknown target %q", targetName)
+	}
+	return summary.Request{
+		TargetName: targetName,
+		GuildID:    target.SourceGuildID,
+		ChannelID:  target.ChannelID,
+		BotID:      botID,
+	}, nil
 }
