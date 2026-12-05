@@ -1,6 +1,6 @@
 # infra
 
-yukan の GCP インフラ (Cloud Run / Cloud Scheduler / Secret Manager / Artifact Registry / IAM / WIF) を Terraform で管理する。
+yukan の GCP インフラ (Cloud Run Jobs / Cloud Scheduler / Secret Manager / Artifact Registry / IAM / WIF) を Terraform で管理する。
 
 ## 運用フロー
 
@@ -15,29 +15,36 @@ yukan の GCP インフラ (Cloud Run / Cloud Scheduler / Secret Manager / Artif
 | state | `gs://yukan-discord-bot-tfstate` (バージョニング有効、**手動作成・Terraform 管理外**) |
 | 認証 | GitHub Actions → WIF (`github` プール)。`TECH-C-InTech/yukan` 以外のリポジトリは attribute_condition で拒否 |
 | SA 分離 | plan: `yukan-tfaction-plan@` (viewer) / apply: `yukan-tfaction-apply@` (editor + projectIamAdmin) / CD: `yukan-deployer@` / ランタイム: `yukan-run@` (シークレット参照のみ) / Scheduler: `yukan-scheduler@` |
-| Cloud Run | `discord-yukan` (prod) + `discord-yukan-stg` (staging、`enable_staging` で出し分け)。**`allUsers` invoker は authoritative binding で排除済み — 復活させないこと** |
-| Scheduler | prod のみ 19:00 JST。`yukan-scheduler@` の OIDC トークンで起動 (audience はサービスのベース URL、パス・クエリを含めない) |
+| Cloud Run Jobs | `discord-yukan` (prod ターゲット) + `discord-yukan-stg` (dev ターゲット)。`max_retries = 0`、`timeout = 900s`。イメージは CD が `jobs update` で更新し、Terraform は無視する |
+| Scheduler | `yukan-daily-summary` が 19:00 JST に `discord-yukan` を起動する。`yukan-daily-summary-stg` は一時停止したまま置き、起動経路の確認に使う。どちらも `yukan-scheduler@` の OAuth アクセストークンで `jobs:run` を呼ぶ |
+| invoker | Job の `roles/run.invoker` は `yukan-scheduler@` のみ (authoritative binding)。手動実行はプロジェクトのオーナー権限で行う |
 
-## staging の手動トリガー
+## stg Job の手動実行
 
-staging は平時は存在しない (`enable_staging = false`)。リハーサルが必要なときだけ true にして復活させる。
-staging にはスケジューラが無い。検証するときは自分の ID トークンで叩く (naoki のアカウントに stg 限定の invoker が付与される):
+stg Job を実行すると、夕刊は dev ターゲットに投稿される。
 
 ```bash
-STG_URL=$(gcloud run services describe discord-yukan-stg --region asia-northeast1 --project yukan-discord-bot --format='value(status.url)')
-curl -X POST -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$STG_URL/tasks/daily-summary?target=dev"
+gcloud run jobs execute discord-yukan-stg --region asia-northeast1 --project yukan-discord-bot --wait
 ```
 
-夕刊は dev チャンネルに投稿される。
+Scheduler からの起動経路まで確かめたいときは、stg の Scheduler を使う。一時停止中は手動実行もできないため、再開 → 実行 → 一時停止の順に行う:
+
+```bash
+gcloud scheduler jobs resume yukan-daily-summary-stg --location asia-northeast1 --project yukan-discord-bot
+gcloud scheduler jobs run yukan-daily-summary-stg --location asia-northeast1 --project yukan-discord-bot
+gcloud scheduler jobs pause yukan-daily-summary-stg --location asia-northeast1 --project yukan-discord-bot
+```
 
 ## ロールバック
 
-アプリの不具合時は直前リビジョンに戻すのが最速:
+アプリの不具合時は、Job のイメージを直前の SHA タグに戻す:
 
 ```bash
-gcloud run revisions list --service discord-yukan --region asia-northeast1 --project yukan-discord-bot
-gcloud run services update-traffic discord-yukan --region asia-northeast1 --project yukan-discord-bot --to-revisions <REVISION>=100
+gcloud artifacts docker images list asia-northeast1-docker.pkg.dev/yukan-discord-bot/yukan-bot/discord-yukan --include-tags --sort-by=~UPDATE_TIME --limit 5
+gcloud run jobs update discord-yukan --image asia-northeast1-docker.pkg.dev/yukan-discord-bot/yukan-bot/discord-yukan:<SHA> --region asia-northeast1 --project yukan-discord-bot
 ```
+
+その日の夕刊が出ていなければ、戻した後に `gcloud run jobs execute discord-yukan --region asia-northeast1 --project yukan-discord-bot --wait` で手動実行する。
 
 インフラは該当 PR を revert してマージすれば tfaction が逆向きに apply する。
 
@@ -50,7 +57,8 @@ gcloud run services update-traffic discord-yukan --region asia-northeast1 --proj
    terraform import google_artifact_registry_repository.yukan projects/yukan-discord-bot/locations/asia-northeast1/repositories/yukan-bot
    terraform import google_secret_manager_secret.discord_bot_token projects/yukan-discord-bot/secrets/discord-bot-token
    terraform import google_secret_manager_secret.gemini_api_key projects/yukan-discord-bot/secrets/gemini-api-key
-   terraform import 'google_cloud_run_v2_service.yukan["prod"]' projects/yukan-discord-bot/locations/asia-northeast1/services/discord-yukan
+   terraform import 'google_cloud_run_v2_job.yukan["prod"]' projects/yukan-discord-bot/locations/asia-northeast1/jobs/discord-yukan
+   terraform import 'google_cloud_run_v2_job.yukan["stg"]' projects/yukan-discord-bot/locations/asia-northeast1/jobs/discord-yukan-stg
    ```
 4. `terraform plan` が意図した差分だけになるまで調整 → apply
 5. シークレットの値は Terraform 管理外。投入は `gcloud secrets versions add`
