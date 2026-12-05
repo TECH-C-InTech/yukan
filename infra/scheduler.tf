@@ -36,10 +36,6 @@ resource "google_cloud_scheduler_job" "stg" {
   time_zone = "Asia/Tokyo"
   paused    = true
 
-  retry_config {
-    retry_count = 0
-  }
-
   http_target {
     http_method = "POST"
     uri         = "https://run.googleapis.com/v2/${google_cloud_run_v2_job.yukan["stg"].id}:run"
