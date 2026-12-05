@@ -3,6 +3,7 @@ package summary
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -39,6 +40,9 @@ func workflowStartFromContext(ctx context.Context) time.Time {
 	return time.Now()
 }
 
+// ErrNoHighlights は対象期間にメッセージがあるのにハイライトを作れず、投稿しなかったことを示す。
+var ErrNoHighlights = errors.New("no highlights to publish")
+
 // MessageCollector は要約対象メッセージの収集を抽象化する (テストでフェイクを注入する)。
 type MessageCollector interface {
 	Collect(ctx context.Context, guildID, botID string) (CollectorResult, error)
@@ -70,12 +74,13 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	if strings.TrimSpace(result.Content) == "" {
-		return result, nil
-	}
 	if !result.Publishable {
-		s.error(ctx, fmt.Sprintf("夕刊ポストをスキップしました (target=%s channel=%s)", req.TargetName, req.ChannelID))
-		return result, nil
+		if result.MessageCount == 0 {
+			s.info(ctx, fmt.Sprintf("対象期間のメッセージが無いため投稿しません (target=%s)", req.TargetName))
+			return result, nil
+		}
+		s.error(ctx, fmt.Sprintf("ハイライトが無いため投稿しませんでした (target=%s channel=%s)", req.TargetName, req.ChannelID))
+		return result, ErrNoHighlights
 	}
 	if s.Publisher == nil {
 		return result, fmt.Errorf("publisher is not configured")
@@ -191,6 +196,7 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 	result.Content = content
 	result.Embeds = embeds
 	result.Highlights = highlights
+	result.MessageCount = collectorResult.TotalMessages
 	result.Publishable = len(embeds) > 0
 
 	s.info(ctx, fmt.Sprintf("出力準備完了 (文字数=%d, 累計%s)", utf8.RuneCountInString(result.Content), formatDuration(time.Since(workflowStart))))

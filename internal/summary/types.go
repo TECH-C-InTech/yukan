@@ -56,6 +56,7 @@ type Result struct {
 	Highlights    []Highlight
 	WorkflowStart time.Time
 	Publishable   bool
+	MessageCount  int
 	// Posted は Run で実際に Discord へ投稿されたかを示す
 	Posted bool
 }
