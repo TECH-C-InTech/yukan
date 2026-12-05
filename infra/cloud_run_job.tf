@@ -42,7 +42,7 @@ resource "google_cloud_run_v2_job" "yukan" {
   name     = each.value.name
   location = var.region
 
-  deletion_protection = false
+  deletion_protection = each.key == "prod"
 
   template {
     task_count = 1
