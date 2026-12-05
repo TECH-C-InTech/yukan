@@ -1,11 +1,11 @@
 # Yukan
 
 Yukan は Discord サーバー内の過去 24 時間分のメッセージを収集し、Gemini API を使って夕刊ダイジェストを生成・投稿する自動化ボットです。  
-Cloud Scheduler などから `/tasks/daily-summary` を定期実行するだけで、決まったチャンネルにハイライトを届けられます。
+Cloud Run Jobs として1回実行するごとに、決まったチャンネルへハイライトを届けて終了します。
 
 ## アーキテクチャ概要
 ```
-Cloud Scheduler/Tasks ──► HTTP /tasks/daily-summary
+Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
                                │
                                ▼
                   summary.Service
@@ -21,13 +21,14 @@ Cloud Scheduler/Tasks ──► HTTP /tasks/daily-summary
 ## セットアップ
 1. [mise](https://mise.jdx.dev/) を用意し、`mise install` で Go と aqua を、`aqua i` で開発用 CLI ツールをインストールします。
 2. Discord Bot Token・Gemini API Key を取得し、Secret Manager などに保存します。
-3. 環境変数を設定してローカルで起動します(`.env` ファイルの自動読み込みは無いため、`export` するか direnv などを利用してください):
+3. 環境変数を設定してローカルで実行します(`.env` ファイルの自動読み込みは無いため、`export` するか direnv などを利用してください):
    ```bash
    export DISCORD_BOT_TOKEN=xxxx
    export GEMINI_API_KEY=yyyy
    make run
    ```
-4. Bot を動かしたまま `curl -X POST http://localhost:8080/tasks/daily-summary?target=dev` を実行すると dev チャンネル向け夕刊を投稿します。
+   `make run` は dev ターゲット向けの夕刊を1回投稿して終了します。ターゲットは `-target` 引数で指定し、省略すると `YUKAN_DEFAULT_TARGET` を使います。
+4. 投稿したら終了コード 0、失敗したら 1 で終わります。対象期間のメッセージが0件のときは投稿せず 0 で終わります。
 
 ## 主要環境変数
 | 変数 | 必須 | 説明 |
@@ -36,7 +37,7 @@ Cloud Scheduler/Tasks ──► HTTP /tasks/daily-summary
 | `GEMINI_API_KEY` | ✅ | Gemini API キー |
 | `GEMINI_MODEL` |  | 使用するモデル (例: `gemini-2.5-flash`) |
 | `YUKAN_LOG_CHANNEL_ID` |  | ログ通知先 Discord チャンネル ID |
-| `YUKAN_DEFAULT_TARGET` |  | `/tasks/daily-summary` 未指定時に使うターゲット名 (既定: `prod`) |
+| `YUKAN_DEFAULT_TARGET` |  | `-target` 省略時に使うターゲット名 (既定: `prod`) |
 | `YUKAN_SUMMARY_TARGETS` | ✅ | `{"prod":{"guild_id":"...","channel_id":"..."},"dev":{...}}` の JSON (本番値は `infra/` の Terraform が注入) |
 | `YUKAN_SUMMARY_LOOKBACK_HOURS` |  | メッセージ収集のルックバック時間 (既定 24) |
 | `YUKAN_SUMMARY_FETCH_LIMIT` |  | チャンネルごとのページングサイズ (既定 100) |
@@ -48,8 +49,8 @@ Cloud Scheduler/Tasks ──► HTTP /tasks/daily-summary
 ## デプロイ
 デプロイは GitHub Actions で行います。手元からの `make deploy` は廃止しました。
 
-- main にマージすると `deploy` ワークフローが SHA タグ付きイメージをビルドし **prod** (`discord-yukan`) に自動デプロイします
-- 不具合時は `gcloud run services update-traffic` で直前リビジョンに即ロールバックできます
+- main にマージすると `deploy` ワークフローが SHA タグ付きイメージをビルドし、Cloud Run Job の `discord-yukan-stg` (dev ターゲット) と `discord-yukan` (prod ターゲット) のイメージを更新します
+- 不具合時は直前の SHA タグのイメージで `gcloud run jobs update discord-yukan --image <IMAGE>` を実行して戻します
 - 大きな変更のリハーサルが必要な場合は、`infra/` の `enable_staging` を true にすると一時 staging 環境を復活できます
 
 インフラ (Cloud Run / Scheduler / IAM / Secret Manager) は `infra/` の Terraform + tfaction で管理しています。詳細は [infra/README.md](infra/README.md) を参照。
