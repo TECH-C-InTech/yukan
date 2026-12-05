@@ -35,7 +35,6 @@ Cloud Scheduler/Tasks ──► HTTP /tasks/daily-summary
 | `DISCORD_BOT_TOKEN` | ✅ | Discord Bot のトークン |
 | `GEMINI_API_KEY` | ✅ | Gemini API キー |
 | `GEMINI_MODEL` |  | 使用するモデル (例: `gemini-2.5-flash`) |
-| `PORT` |  | HTTP サーバーの待ち受けポート (既定: `8080`) |
 | `YUKAN_LOG_CHANNEL_ID` |  | ログ通知先 Discord チャンネル ID |
 | `YUKAN_DEFAULT_TARGET` |  | `/tasks/daily-summary` 未指定時に使うターゲット名 (既定: `prod`) |
 | `YUKAN_SUMMARY_TARGETS` | ✅ | `{"prod":{"guild_id":"...","channel_id":"..."},"dev":{...}}` の JSON (本番値は `infra/` の Terraform が注入) |
