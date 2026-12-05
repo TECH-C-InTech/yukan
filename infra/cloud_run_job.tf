@@ -91,11 +91,6 @@ resource "google_cloud_run_v2_job" "yukan" {
           name  = "YUKAN_SUMMARY_TARGETS"
           value = jsonencode(var.summary_targets)
         }
-
-        env {
-          name  = "GOOGLE_CLOUD_PROJECT"
-          value = var.project_id
-        }
       }
     }
   }
