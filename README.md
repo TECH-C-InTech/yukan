@@ -51,9 +51,9 @@ Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
 
 - main にマージすると `deploy` ワークフローが SHA タグ付きイメージをビルドし、Cloud Run Job の `discord-yukan-stg` (dev ターゲット) と `discord-yukan` (prod ターゲット) のイメージを更新します
 - 不具合時は直前の SHA タグのイメージで `gcloud run jobs update discord-yukan --image <IMAGE>` を実行して戻します
-- 大きな変更のリハーサルが必要な場合は、`infra/` の `enable_staging` を true にすると一時 staging 環境を復活できます
+- 本番の前に確かめたい場合は、stg Job を実行すると dev ターゲットに投稿されます (手順は [infra/README.md](infra/README.md) を参照)
 
-インフラ (Cloud Run / Scheduler / IAM / Secret Manager) は `infra/` の Terraform + tfaction で管理しています。詳細は [infra/README.md](infra/README.md) を参照。
+インフラ (Cloud Run Jobs / Scheduler / IAM / Secret Manager) は `infra/` の Terraform + tfaction で管理しています。詳細は [infra/README.md](infra/README.md) を参照。
 
 ## フロー図
 
@@ -62,21 +62,22 @@ flowchart LR
     subgraph gcp [GCP Project]
         SM[Secret Manager]
         AR[Artifact Registry]
-        CB[Cloud Build]
-        CR[Cloud Run]
+        Job[Cloud Run Job]
         Sched[Cloud Scheduler]
     end
+
+    GHA[GitHub Actions]
 
     subgraph external [外部]
         Discord[Discord API]
         GeminiAPI[Gemini API]
     end
 
-    User[手動 make deploy] --> CB
-    CB --> AR
-    AR --> CR
-    SM --> CR
-    Sched -->|POST /tasks/daily-summary| CR
-    CR --> Discord
-    CR --> GeminiAPI
+    GHA -->|build / push| AR
+    GHA -->|jobs update| Job
+    AR --> Job
+    SM --> Job
+    Sched -->|jobs:run 19:00 JST| Job
+    Job --> Discord
+    Job --> GeminiAPI
 ```
