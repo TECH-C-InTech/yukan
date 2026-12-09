@@ -49,7 +49,11 @@ Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
 ## デプロイ
 デプロイは GitHub Actions で行います。手元からの `make deploy` は廃止しました。
 
-- main にマージすると `deploy` ワークフローが SHA タグ付きイメージをビルドし、Cloud Run Job の `discord-yukan-stg` (dev ターゲット) と `discord-yukan` (prod ターゲット) のイメージを更新します
+- main にマージすると `deploy` ワークフローが次の順に動きます
+  1. `smoke-test`: SHA タグ付きイメージをビルドし、stg Job (`discord-yukan-stg`) のイメージを更新して実行します。dev ターゲットに夕刊が1回投稿されます
+  2. `deploy-prod`: `smoke-test` が成功したときだけ、本番 Job (`discord-yukan`) のイメージを更新します
+- `smoke-test` が失敗したときは本番 Job は前のイメージのままです。Gemini の障害など、コード以外が原因なら復旧後に `deploy` を再実行します
+- `infra/**` や `.github/**`、Markdown だけの変更ではデプロイは動きません。必要なら `workflow_dispatch` で手動実行します
 - 不具合時は直前の SHA タグのイメージで `gcloud run jobs update discord-yukan --image <IMAGE>` を実行して戻します
 - 本番の前に確かめたい場合は、stg Job を実行すると dev ターゲットに投稿されます (手順は [infra/README.md](infra/README.md) を参照)
 
