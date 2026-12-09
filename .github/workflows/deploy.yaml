@@ -23,9 +23,10 @@ env:
   IMAGE: asia-northeast1-docker.pkg.dev/yukan-discord-bot/yukan-bot/discord-yukan
 
 jobs:
-  deploy-prod:
+  smoke-test:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -62,6 +63,31 @@ jobs:
             --region asia-northeast1 \
             --project yukan-discord-bot \
             --quiet
+
+      - name: Execute stg job
+        run: |
+          gcloud run jobs execute discord-yukan-stg \
+            --region asia-northeast1 \
+            --project yukan-discord-bot \
+            --wait
+
+  deploy-prod:
+    needs: smoke-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          service_account: ${{ vars.DEPLOY_SA }}
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          skip_install: false
 
       - name: Update prod job
         run: |
