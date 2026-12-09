@@ -13,7 +13,7 @@ yukan の GCP インフラ (Cloud Run Jobs / Cloud Scheduler / Secret Manager / 
 | 項目 | 内容 |
 | --- | --- |
 | state | `gs://yukan-discord-bot-tfstate` (バージョニング有効、**手動作成・Terraform 管理外**) |
-| 認証 | GitHub Actions → WIF (`github` プール)。`TECH-C-InTech/yukan` 以外のリポジトリは attribute_condition で拒否 |
+| 認証 | GitHub Actions → WIF (`github` プール)。`TECH-C-InTech/yukan` 以外のリポジトリは attribute_condition で拒否。plan SA はこのリポジトリのどの ref からでも、deployer と apply の SA は `refs/heads/main` からだけなりすませる |
 | SA 分離 | plan: `yukan-tfaction-plan@` (viewer) / apply: `yukan-tfaction-apply@` (editor + projectIamAdmin) / CD: `yukan-deployer@` / ランタイム: `yukan-run@` (シークレット参照のみ) / Scheduler: `yukan-scheduler@` |
 | Cloud Run Jobs | `discord-yukan` (prod ターゲット) + `discord-yukan-stg` (dev ターゲット)。`max_retries = 0`、`timeout = 900s`。イメージは CD が `jobs update` で更新し、Terraform は無視する |
 | Scheduler | `yukan-daily-summary` が 19:00 JST に `discord-yukan` を起動する。`yukan-daily-summary-stg` は一時停止したまま置き、起動経路の確認に使う。どちらも `yukan-scheduler@` の OAuth アクセストークンで `jobs:run` を呼ぶ |
@@ -76,4 +76,5 @@ gcloud run jobs update discord-yukan --image asia-northeast1-docker.pkg.dev/yuka
 - 作成に失敗して tainted になった Cloud Run サービスは `deletion_protection` の鶏卵問題で replace できない → `terraform untaint` して in-place 更新に切り替える
 - **インフラの PR は1本ずつマージし、apply の完了を待ってから次の PR を Update branch する** — apply は PR で作った plan をそのまま適用するため、main が先に進んだ古い plan は stale として拒否される。アプリだけの PR はこの制限なくマージしてよい
 - plan と apply が同時に走っても、`-lock-timeout=10m` で state のロックが空くのを待つ
+- WIF のなりすまし権限を変えると apply SA 自身が使えなくなり得る。壊したときはプロジェクトのオーナーがローカルから `terraform apply` して直す
 - apply SA へのロール付与とそのロールを使う操作を同じ apply に入れると IAM 伝播ラグで失敗する → 次の PR で再適用すれば通る
