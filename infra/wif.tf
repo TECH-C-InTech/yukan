@@ -29,7 +29,8 @@ resource "google_iam_workload_identity_pool_provider" "github" {
 }
 
 locals {
-  github_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+  github_principal_repository = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+  github_principal_main       = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.ref/refs/heads/main"
 }
 
 # tfaction 用 SA: plan は読み取り、apply は書き込みで分離
@@ -48,14 +49,27 @@ resource "google_service_account" "tfaction_apply" {
 # GitHub Actions からの impersonation を許可
 resource "google_service_account_iam_member" "wif_impersonation" {
   for_each = {
-    deployer      = google_service_account.deployer.name
-    tfaction_plan = google_service_account.tfaction_plan.name
-    tfaction_appl = google_service_account.tfaction_apply.name
+    deployer = {
+      service_account = google_service_account.deployer.name
+      member          = local.github_principal_main
+    }
+    tfaction_plan = {
+      service_account = google_service_account.tfaction_plan.name
+      member          = local.github_principal_repository
+    }
+    tfaction_appl = {
+      service_account = google_service_account.tfaction_apply.name
+      member          = local.github_principal_main
+    }
   }
 
-  service_account_id = each.value
+  service_account_id = each.value.service_account
   role               = "roles/iam.workloadIdentityUser"
-  member             = local.github_principal
+  member             = each.value.member
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # plan SA: プロジェクト読み取り + state バケットの読み書き (lock 用)
