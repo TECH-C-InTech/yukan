@@ -24,6 +24,9 @@ const (
 	unlockTimeout   = 10 * time.Second
 	reconcileMargin = time.Minute
 	nonceLength     = 25
+	lateAfter       = 10 * time.Minute
+	deadlineAfter   = 4 * time.Hour
+	lateNote        = "※ 通常より遅れて配信しました"
 )
 
 // Publisher は夕刊のメッセージの投稿と、投稿済みメッセージの取得を抽象化する。
@@ -47,10 +50,53 @@ func (r Request) stateKey() string {
 	return key
 }
 
+func (r Request) isLate(now time.Time) bool {
+	return r.RunID == "" && !now.Before(r.Edition.End.Add(lateAfter))
+}
+
+func (r Request) isPastDeadline(now time.Time) bool {
+	return r.RunID == "" && !now.Before(r.Edition.End.Add(deadlineAfter))
+}
+
+type delivery struct {
+	service    *Service
+	req        Request
+	key        string
+	record     *state.Record
+	generation int64
+}
+
+func (d *delivery) save(ctx context.Context) error {
+	next, err := d.service.Store.Save(ctx, d.key, *d.record, d.generation)
+	if err != nil {
+		d.service.error(ctx, fmt.Sprintf("配信状態を保存できなかったため中断します (status=%s, %s)", d.record.Status, err))
+		return err
+	}
+	d.generation = next
+	return nil
+}
+
+func (s *Service) reportAbandoned(ctx context.Context, req Request, d *delivery) {
+	if !req.isPastDeadline(s.now()) {
+		return
+	}
+	if d != nil && !d.record.AbandonNotifiedAt.IsZero() {
+		return
+	}
+	s.error(ctx, fmt.Sprintf("締め切りを過ぎても投稿できなかったため、%s の夕刊は配信できませんでした (target=%s)", req.Edition.date(), req.TargetName))
+	if d == nil {
+		return
+	}
+	d.record.AbandonNotifiedAt = s.now()
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlockTimeout)
+	defer cancel()
+	_ = d.save(saveCtx)
+}
+
 // Run は夕刊を1回だけ投稿する。投稿済みなら何もせず、途中まで進んでいれば続きから再開する。
-func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
+func (s *Service) Run(ctx context.Context, req Request) (result Result, err error) {
 	ctx = notifier.WithTarget(ctx, req.TargetName)
-	result := Result{WorkflowStart: time.Now()}
+	result = Result{WorkflowStart: time.Now()}
 
 	if s.Store == nil {
 		return result, fmt.Errorf("state store is not configured")
@@ -66,6 +112,7 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 	unlock, ok, err := s.Store.Lock(ctx, key)
 	if err != nil {
 		s.error(ctx, fmt.Sprintf("配信状態のロックを取れなかったため投稿しません (%s)", err))
+		s.reportAbandoned(ctx, req, nil)
 		return result, err
 	}
 	if !ok {
@@ -83,10 +130,34 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 	record, generation, err := s.Store.Load(ctx, key)
 	if err != nil {
 		s.error(ctx, fmt.Sprintf("配信状態を読めなかったため投稿しません (%s)", err))
+		s.reportAbandoned(ctx, req, nil)
 		return result, err
 	}
-
 	if record == nil {
+		record = &state.Record{Status: state.StatusPending}
+	}
+	if record.Status == state.StatusPosted {
+		slog.InfoContext(ctx, "edition already posted; nothing to do", "key", key)
+		return result, nil
+	}
+
+	d := &delivery{service: s, req: req, key: key, record: record, generation: generation}
+	defer func() {
+		if err != nil {
+			s.reportAbandoned(ctx, req, d)
+		}
+	}()
+
+	if req.isLate(s.now()) && record.DelayNotifiedAt.IsZero() {
+		s.error(ctx, fmt.Sprintf("%s の夕刊の配信が遅れています。投稿できるまで自動でやり直します (target=%s)", req.Edition.date(), req.TargetName))
+		record.DelayNotifiedAt = s.now()
+		if err := d.save(ctx); err != nil {
+			return result, err
+		}
+	}
+
+	switch record.Status {
+	case state.StatusPending:
 		result, err = s.Generate(ctx, req)
 		if err != nil {
 			return result, err
@@ -99,33 +170,26 @@ func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 			s.error(ctx, fmt.Sprintf("ハイライトが無いため投稿しませんでした (target=%s channel=%s)", req.TargetName, req.ChannelID))
 			return result, errNoHighlights
 		}
-		record = &state.Record{
-			Status:  state.StatusGenerated,
-			Summary: state.Summary{Content: strings.TrimSpace(result.Content), Embeds: result.Embeds},
-		}
-		generation, err = s.Store.Save(ctx, key, *record, 0)
-		if err != nil {
-			s.error(ctx, fmt.Sprintf("要約を保存できなかったため投稿しません (%s)", err))
+		record.Status = state.StatusGenerated
+		record.Summary = state.Summary{Content: strings.TrimSpace(result.Content), Embeds: result.Embeds}
+		if err := d.save(ctx); err != nil {
 			return result, err
 		}
-	}
-
-	switch record.Status {
-	case state.StatusPosted:
-		slog.InfoContext(ctx, "edition already posted; nothing to do", "key", key)
-		return result, nil
 	case state.StatusGenerated, state.StatusPosting:
 	default:
 		s.error(ctx, fmt.Sprintf("配信状態が不明な値のため投稿しません (status=%s)", record.Status))
 		return result, fmt.Errorf("unknown edition status %q", record.Status)
 	}
 
-	posted, err := s.deliver(ctx, req, key, record, generation)
+	posted, err := s.deliver(ctx, d)
 	if err != nil {
 		return result, err
 	}
 	result.Posted = true
 	s.info(ctx, fmt.Sprintf("出力送信完了 (target=%s channel=%s, 今回の投稿=%d件, 累計%s)", req.TargetName, req.ChannelID, posted, formatDuration(time.Since(result.WorkflowStart))))
+	if req.isLate(s.now()) {
+		s.info(ctx, fmt.Sprintf("%s の夕刊を、通常より遅れて配信しました (target=%s)", req.Edition.date(), req.TargetName))
+	}
 	return result, nil
 }
 
@@ -220,24 +284,15 @@ func (s *Service) reconcile(ctx context.Context, req Request, record *state.Reco
 	return missing, nil
 }
 
-func (s *Service) deliver(ctx context.Context, req Request, key string, record *state.Record, generation int64) (int, error) {
-	save := func() error {
-		next, err := s.Store.Save(ctx, key, *record, generation)
-		if err != nil {
-			s.error(ctx, fmt.Sprintf("配信状態を保存できなかったため中断します (status=%s, %s)", record.Status, err))
-			return err
-		}
-		generation = next
-		return nil
-	}
-
+func (s *Service) deliver(ctx context.Context, d *delivery) (int, error) {
+	req, record := d.req, d.record
 	pending := pendingMessages(*record)
 
 	switch {
 	case record.Status == state.StatusGenerated:
 		record.Status = state.StatusPosting
 		record.PostingStartedAt = s.now()
-		if err := save(); err != nil {
+		if err := d.save(ctx); err != nil {
 			return 0, err
 		}
 	case len(pending) > 0:
@@ -248,7 +303,7 @@ func (s *Service) deliver(ctx context.Context, req Request, key string, record *
 		}
 		s.info(ctx, fmt.Sprintf("前回の実行が投稿の途中で止まっていたため、チャンネルの履歴と照合しました (投稿済みを確認=%d件, これから投稿=%d件)", len(pending)-len(missing), len(missing)))
 		if len(missing) < len(pending) {
-			if err := save(); err != nil {
+			if err := d.save(ctx); err != nil {
 				return 0, err
 			}
 		}
@@ -257,20 +312,28 @@ func (s *Service) deliver(ctx context.Context, req Request, key string, record *
 
 	posted := 0
 	for _, message := range pending {
-		id, err := s.Publisher.Post(ctx, req.ChannelID, message.content, message.embed, message.nonce(key))
+		if message.kind == state.KindHeader && req.isLate(s.now()) && !strings.Contains(record.Summary.Content, lateNote) {
+			record.Summary.Content += "\n" + lateNote
+			if err := d.save(ctx); err != nil {
+				return posted, err
+			}
+			message.content = record.Summary.Content
+		}
+
+		id, err := s.Publisher.Post(ctx, req.ChannelID, message.content, message.embed, message.nonce(d.key))
 		if err != nil {
 			s.error(ctx, fmt.Sprintf("夕刊の投稿に失敗しました (%s)", err))
 			return posted, err
 		}
 		posted++
 		record.Messages = append(record.Messages, state.Message{Kind: message.kind, Index: message.index, ID: id})
-		if err := save(); err != nil {
+		if err := d.save(ctx); err != nil {
 			return posted, err
 		}
 	}
 
 	record.Status = state.StatusPosted
-	if err := save(); err != nil {
+	if err := d.save(ctx); err != nil {
 		return posted, err
 	}
 	return posted, nil

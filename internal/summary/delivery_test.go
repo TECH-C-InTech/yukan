@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,10 @@ func twoHighlights() (string, error) {
 	]`, nil
 }
 
-var wantPosts = []string{"[**夕刊**] 2026年12月12日", "first", "second"}
+var (
+	wantPosts     = []string{"[**夕刊**] 2026年12月12日", "first", "second"}
+	wantLatePosts = []string{"[**夕刊**] 2026年12月12日\n※ 通常より遅れて配信しました", "first", "second"}
+)
 
 type world struct {
 	t               *testing.T
@@ -428,18 +432,19 @@ func TestRunPostFailureIsCompletedByNextRun(t *testing.T) {
 
 func TestRunCrashAtEachPoint(t *testing.T) {
 	tests := []struct {
-		name       string
-		crashAfter string
+		name         string
+		crashAfter   string
+		headerIsLate bool
 	}{
-		{"ロックを取った直後", "lock"},
-		{"要約を保存した直後", "save:generated"},
-		{"posting を保存した直後", "save:posting:0"},
-		{"見出しを投稿した直後", "post:1"},
-		{"見出しの ID を記録した直後", "save:posting:1"},
-		{"embed を1件投稿した直後", "post:2"},
-		{"最後の embed を投稿した直後", "post:3"},
-		{"全部投稿して posted にする前", "save:posting:3"},
-		{"posted を保存した直後", "save:posted"},
+		{"ロックを取った直後", "lock", true},
+		{"要約を保存した直後", "save:generated", true},
+		{"posting を保存した直後", "save:posting:0", true},
+		{"見出しを投稿した直後", "post:1", false},
+		{"見出しの ID を記録した直後", "save:posting:1", false},
+		{"embed を1件投稿した直後", "post:2", false},
+		{"最後の embed を投稿した直後", "post:3", false},
+		{"全部投稿して posted にする前", "save:posting:3", false},
+		{"posted を保存した直後", "save:posted", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -468,8 +473,12 @@ func TestRunCrashAtEachPoint(t *testing.T) {
 				}
 			}
 
-			if !slices.Equal(w.posts(), wantPosts) {
-				t.Errorf("posts = %q, want %q", w.posts(), wantPosts)
+			want := wantPosts
+			if tt.headerIsLate {
+				want = wantLatePosts
+			}
+			if !slices.Equal(w.posts(), want) {
+				t.Errorf("posts = %q, want %q", w.posts(), want)
 			}
 			if w.summarizerCalls > 1 {
 				t.Errorf("summarizer calls = %d, want at most 1", w.summarizerCalls)
@@ -774,5 +783,153 @@ func TestRunRequiresStore(t *testing.T) {
 	service := newTestService(&fakeCollector{}, &fakeSummarizer{}, &fakeNotifier{})
 	if _, err := service.Run(t.Context(), prodRequest); err == nil {
 		t.Error("Run should fail without a store")
+	}
+}
+
+func jstTime(hour, minute int) time.Time {
+	return time.Date(2026, 12, 12, hour, minute, 0, 0, jst)
+}
+
+func count(messages []string, substring string) int {
+	n := 0
+	for _, message := range messages {
+		if strings.Contains(message, substring) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRunMarksLateDelivery(t *testing.T) {
+	tests := []struct {
+		name          string
+		now           time.Time
+		request       Request
+		wantPosts     []string
+		wantDelayed   int
+		wantRecovered int
+	}{
+		{"19:00 は通常どおり", jstTime(19, 0), prodRequest, wantPosts, 0, 0},
+		{"19:09 は通常どおり", jstTime(19, 9), prodRequest, wantPosts, 0, 0},
+		{"19:10 からは遅れた旨を添え、遅延と回復を通知する", jstTime(19, 10), prodRequest, wantLatePosts, 1, 1},
+		{"22:55 も同じ", jstTime(22, 55), prodRequest, wantLatePosts, 1, 1},
+		{"23:00 を過ぎても、投稿できれば断念にはしない", jstTime(23, 0), prodRequest, wantLatePosts, 1, 1},
+		{"実行ごとに状態を分けるターゲットは、遅れを判定しない", jstTime(22, 0), Request{Edition: testEdition, TargetName: "dev", GuildID: "g", ChannelID: "ch1", BotID: testBotID, RunID: "exec-1"}, wantPosts, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.now = tt.now
+
+			p := w.newProcess()
+			if _, err := p.run(tt.request); err != nil {
+				t.Fatalf("Run error = %v", err)
+			}
+			if !slices.Equal(w.posts(), tt.wantPosts) {
+				t.Errorf("posts = %q, want %q", w.posts(), tt.wantPosts)
+			}
+			if got := count(p.notifier.errors, "配信が遅れています"); got != tt.wantDelayed {
+				t.Errorf("delay notices = %d, want %d: %v", got, tt.wantDelayed, p.notifier.errors)
+			}
+			if got := count(p.notifier.infos, "遅れて配信しました"); got != tt.wantRecovered {
+				t.Errorf("recovery notices = %d, want %d: %v", got, tt.wantRecovered, p.notifier.infos)
+			}
+			if got := count(p.notifier.errors, "配信できませんでした"); got != 0 {
+				t.Errorf("abandon notices = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func TestRunNotifiesDelayRecoveryAndAbandonOnce(t *testing.T) {
+	w := newWorld(t)
+	w.summarize = func() (string, error) { return "", errBoom }
+
+	var errorNotices, infoNotices []string
+	runAt := func(hour, minute int) error {
+		t.Helper()
+		w.now = jstTime(hour, minute)
+		p := w.newProcess()
+		_, err := p.run(prodRequest)
+		errorNotices = append(errorNotices, p.notifier.errors...)
+		infoNotices = append(infoNotices, p.notifier.infos...)
+		return err
+	}
+
+	for _, at := range [][2]int{{19, 0}, {19, 5}} {
+		if err := runAt(at[0], at[1]); !errors.Is(err, errNoHighlights) {
+			t.Fatalf("Run at %v error = %v, want errNoHighlights", at, err)
+		}
+	}
+	if got := count(errorNotices, "配信が遅れています"); got != 0 {
+		t.Fatalf("delay notices before 19:10 = %d, want 0", got)
+	}
+
+	for _, at := range [][2]int{{19, 10}, {19, 15}, {22, 55}} {
+		if err := runAt(at[0], at[1]); !errors.Is(err, errNoHighlights) {
+			t.Fatalf("Run at %v error = %v, want errNoHighlights", at, err)
+		}
+	}
+	if got := count(errorNotices, "配信が遅れています"); got != 1 {
+		t.Errorf("delay notices = %d, want 1", got)
+	}
+	if got := count(errorNotices, "配信できませんでした"); got != 0 {
+		t.Errorf("abandon notices before 23:00 = %d, want 0", got)
+	}
+
+	for _, at := range [][2]int{{23, 0}, {23, 5}} {
+		if err := runAt(at[0], at[1]); !errors.Is(err, errNoHighlights) {
+			t.Fatalf("Run at %v error = %v, want errNoHighlights", at, err)
+		}
+	}
+	if got := count(errorNotices, "配信できませんでした"); got != 1 {
+		t.Errorf("abandon notices = %d, want 1", got)
+	}
+	if got := count(errorNotices, "配信が遅れています"); got != 1 {
+		t.Errorf("delay notices = %d, want 1", got)
+	}
+
+	w.summarize = twoHighlights
+	if err := runAt(23, 30); err != nil {
+		t.Fatalf("recovery Run error = %v", err)
+	}
+	if !slices.Equal(w.posts(), wantLatePosts) {
+		t.Errorf("posts = %q, want %q", w.posts(), wantLatePosts)
+	}
+	if got := count(infoNotices, "遅れて配信しました"); got != 1 {
+		t.Errorf("recovery notices = %d, want 1", got)
+	}
+}
+
+func TestRunReportsAbandonWhenStoreIsDownAfterDeadline(t *testing.T) {
+	w := newWorld(t)
+	w.now = jstTime(23, 0)
+
+	p := w.newProcess()
+	p.store = &failingStore{failAt: "load", inner: p.store}
+	if _, err := p.run(prodRequest); !errors.Is(err, errBoom) {
+		t.Fatalf("Run error = %v, want errBoom", err)
+	}
+	if got := count(p.notifier.errors, "配信できませんでした"); got != 1 {
+		t.Errorf("abandon notices = %d, want 1: %v", got, p.notifier.errors)
+	}
+}
+
+func TestRunLateNoteIsNotAddedTwice(t *testing.T) {
+	w := newWorld(t)
+	w.now = jstTime(19, 30)
+
+	failing := w.newProcess()
+	failing.failPostAt = 1
+	if _, err := failing.run(prodRequest); !errors.Is(err, errBoom) {
+		t.Fatalf("Run error = %v, want errBoom", err)
+	}
+
+	w.now = jstTime(19, 35)
+	if _, err := w.newProcess().run(prodRequest); err != nil {
+		t.Fatalf("rerun error = %v", err)
+	}
+	if !slices.Equal(w.posts(), wantLatePosts) {
+		t.Errorf("posts = %q, want %q", w.posts(), wantLatePosts)
 	}
 }
