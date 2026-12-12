@@ -12,24 +12,18 @@ type Publisher struct {
 	Session *discordgo.Session
 }
 
-// Publish はヘッダーと embed 群を投稿する。
-// embed はハイライト単位でリアクションを付けられるよう、1つずつ別メッセージで送る。
-func (p *Publisher) Publish(_ context.Context, channelID, content string, embeds []*discordgo.MessageEmbed) error {
+// Post は本文または embed 1件のメッセージを投稿し、メッセージ ID を返す。
+func (p *Publisher) Post(ctx context.Context, channelID, content string, embed *discordgo.MessageEmbed) (string, error) {
 	if p == nil || p.Session == nil {
-		return fmt.Errorf("publisher is not configured")
+		return "", fmt.Errorf("publisher is not configured")
 	}
-	if content != "" {
-		if _, err := p.Session.ChannelMessageSend(channelID, content); err != nil {
-			return fmt.Errorf("failed to post header message: %w", err)
-		}
+	message := &discordgo.MessageSend{Content: content}
+	if embed != nil {
+		message.Embeds = []*discordgo.MessageEmbed{embed}
 	}
-	for _, embed := range embeds {
-		if embed == nil {
-			continue
-		}
-		if _, err := p.Session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{embed}}); err != nil {
-			return fmt.Errorf("failed to post embed message: %w", err)
-		}
+	posted, err := p.Session.ChannelMessageSendComplex(channelID, message, discordgo.WithContext(ctx))
+	if err != nil {
+		return "", fmt.Errorf("failed to post message: %w", err)
 	}
-	return nil
+	return posted.ID, nil
 }

@@ -25,6 +25,8 @@ Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
    ```bash
    export DISCORD_BOT_TOKEN=xxxx
    export GEMINI_API_KEY=yyyy
+   export YUKAN_STATE_BUCKET=yukan-discord-bot-editions
+   gcloud auth application-default login
    make run
    ```
    `make run` は dev ターゲット向けの夕刊を1回投稿して終了します。ターゲットは `-target` 引数で指定し、省略すると `YUKAN_DEFAULT_TARGET` を使います。
@@ -38,6 +40,21 @@ Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
 | 19:00 以降 | 当日の夕刊 (前日 19:00〜当日 19:00) |
 | 19:00 より前 | 前日の夕刊 (前々日 19:00〜前日 19:00) |
 
+## 配信状態
+その日の夕刊をどこまで処理したかを Cloud Storage に保存し、何回実行しても投稿が1回になるようにしています。
+
+| 実行開始時の状態 | 動き |
+| --- | --- |
+| なし | 収集 → 要約 → 投稿 |
+| `generated` (要約済み) | Gemini を呼ばず、保存した要約で投稿する |
+| `posting` (投稿の途中) | 記録が全件そろっていれば `posted` にする。足りなければ投稿せず失敗として終了し、ログチャンネルに通知する |
+| `posted` (投稿済み) | 何もせず正常終了する |
+| 他の実行がロックを持っている | 何もせず正常終了する |
+
+- 状態は `editions/{target}/{日付}.json`、ロックは `locks/{target}/{日付}` に置きます。ロックは20分で期限が切れます
+- dev ターゲットは `state_per_execution` が `true` で、実行ごとに別の状態を使います (何回でも投稿される)
+- バケットに繋がらないときは投稿しません。止まったときの直し方は [infra/README.md](infra/README.md) を参照
+
 ## 主要環境変数
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
@@ -45,8 +62,9 @@ Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
 | `GEMINI_API_KEY` | ✅ | Gemini API キー |
 | `GEMINI_MODEL` |  | 使用するモデル (例: `gemini-2.5-flash`) |
 | `YUKAN_LOG_CHANNEL_ID` |  | ログ通知先 Discord チャンネル ID |
+| `YUKAN_STATE_BUCKET` | ✅ | 配信状態を保存する Cloud Storage のバケット名 |
 | `YUKAN_DEFAULT_TARGET` |  | `-target` 省略時に使うターゲット名 (既定: `prod`) |
-| `YUKAN_SUMMARY_TARGETS` | ✅ | `{"prod":{"guild_id":"...","channel_id":"..."},"dev":{...}}` の JSON (本番値は `infra/` の Terraform が注入) |
+| `YUKAN_SUMMARY_TARGETS` | ✅ | `{"prod":{"guild_id":"...","channel_id":"..."},"dev":{...,"state_per_execution":true}}` の JSON (本番値は `infra/` の Terraform が注入) |
 | `YUKAN_SUMMARY_LOOKBACK_HOURS` |  | 集計期間の長さ。締めの 19:00 から何時間さかのぼるか (既定 24) |
 | `YUKAN_SUMMARY_FETCH_LIMIT` |  | チャンネルごとのページングサイズ (既定 100) |
 | `YUKAN_SUMMARY_MESSAGE_BUDGET` |  | 見出しメッセージ最大文字数 (既定 1800) |

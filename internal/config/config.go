@@ -17,6 +17,7 @@ type Config struct {
 	GeminiModel  string
 
 	LogChannelID string
+	StateBucket  string
 
 	Summary SummaryConfig
 
@@ -40,6 +41,8 @@ type Target struct {
 	SourceGuildID string `json:"source_guild_id"`
 	ChannelID     string `json:"channel_id"`
 	LogChannelID  string `json:"log_channel_id"`
+
+	StatePerExecution bool `json:"state_per_execution"`
 }
 
 const (
@@ -58,6 +61,7 @@ func Load() (Config, error) {
 		GeminiAPIKey: strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
 		GeminiModel:  strings.TrimSpace(os.Getenv("GEMINI_MODEL")),
 		LogChannelID: strings.TrimSpace(os.Getenv("YUKAN_LOG_CHANNEL_ID")),
+		StateBucket:  strings.TrimSpace(os.Getenv("YUKAN_STATE_BUCKET")),
 		Summary: SummaryConfig{
 			Lookback:          time.Duration(defaultLookbackHours) * time.Hour,
 			FetchLimit:        defaultFetchLimit,
@@ -74,6 +78,9 @@ func Load() (Config, error) {
 	}
 	if cfg.GeminiAPIKey == "" {
 		return Config{}, fmt.Errorf("GEMINI_API_KEY is not set")
+	}
+	if cfg.StateBucket == "" {
+		return Config{}, fmt.Errorf("YUKAN_STATE_BUCKET is not set")
 	}
 
 	if value := strings.TrimSpace(os.Getenv("YUKAN_DEFAULT_TARGET")); value != "" {

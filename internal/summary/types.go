@@ -48,6 +48,7 @@ type Request struct {
 	ChannelID  string
 	BotID      string
 	Edition    Edition
+	RunID      string
 }
 
 // Result contains the final message payload ready for posting.

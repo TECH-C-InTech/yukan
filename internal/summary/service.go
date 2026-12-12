@@ -3,7 +3,6 @@ package summary
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -11,21 +10,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/bwmarrin/discordgo"
-
 	"yukan/internal/notifier"
 )
-
-var errNoHighlights = errors.New("no highlights to publish")
 
 // MessageCollector は要約対象メッセージの収集を抽象化する (テストでフェイクを注入する)。
 type MessageCollector interface {
 	Collect(ctx context.Context, guildID, botID string, edition Edition) (CollectorResult, error)
-}
-
-// Publisher は生成した夕刊の投稿を抽象化する。
-type Publisher interface {
-	Publish(ctx context.Context, channelID, content string, embeds []*discordgo.MessageEmbed) error
 }
 
 // Service coordinates collectors, LLMs, and presenters to build summaries.
@@ -33,6 +23,7 @@ type Service struct {
 	Collector  MessageCollector
 	Summarizer Summarizer
 	Publisher  Publisher
+	Store      EditionStore
 	Notifier   notifier.Notifier
 	Config     Config
 
@@ -41,33 +32,6 @@ type Service struct {
 
 	// Backoff はリトライ間隔を決める。nil なら指数バックオフ (テストでゼロを注入する)
 	Backoff func(attempt int) time.Duration
-}
-
-// Run は夕刊を生成し、公開可能なら req.ChannelID へ投稿まで行う。
-func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
-	ctx = notifier.WithTarget(ctx, req.TargetName)
-	result, err := s.Generate(ctx, req)
-	if err != nil {
-		return result, err
-	}
-	if !result.Publishable {
-		if result.MessageCount == 0 {
-			s.info(ctx, fmt.Sprintf("対象期間のメッセージが無いため投稿しません (target=%s)", req.TargetName))
-			return result, nil
-		}
-		s.error(ctx, fmt.Sprintf("ハイライトが無いため投稿しませんでした (target=%s channel=%s)", req.TargetName, req.ChannelID))
-		return result, errNoHighlights
-	}
-	if s.Publisher == nil {
-		return result, fmt.Errorf("publisher is not configured")
-	}
-	if err := s.Publisher.Publish(ctx, req.ChannelID, strings.TrimSpace(result.Content), result.Embeds); err != nil {
-		s.error(ctx, fmt.Sprintf("夕刊の投稿に失敗しました (%s)", err))
-		return result, err
-	}
-	result.Posted = true
-	s.info(ctx, fmt.Sprintf("出力送信完了 (target=%s channel=%s, 累計%s)", req.TargetName, req.ChannelID, formatDuration(time.Since(result.WorkflowStart))))
-	return result, nil
 }
 
 // Generate produces a summary result for the target guild.

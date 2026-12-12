@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/bwmarrin/discordgo"
 )
 
 type fakeCollector struct {
@@ -239,94 +237,6 @@ func TestGenerateReportsSkippedChannels(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("skipped channels should be reported: %v", note.infos)
-	}
-}
-
-type fakePublisher struct {
-	channelID string
-	content   string
-	embeds    int
-	err       error
-}
-
-func (f *fakePublisher) Publish(_ context.Context, channelID, content string, embeds []*discordgo.MessageEmbed) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.channelID = channelID
-	f.content = content
-	f.embeds = len(embeds)
-	return nil
-}
-
-func TestRunPublishes(t *testing.T) {
-	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1}}
-	summarizer := &fakeSummarizer{responses: []func() (string, error){okHighlights}}
-	pub := &fakePublisher{}
-	svc := newTestService(collector, summarizer, &fakeNotifier{})
-	svc.Publisher = pub
-
-	result, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1", TargetName: "dev"})
-	if err != nil {
-		t.Fatalf("Run error = %v", err)
-	}
-	if !result.Posted {
-		t.Error("result should be posted")
-	}
-	if pub.channelID != "ch1" || pub.embeds != 1 || pub.content == "" {
-		t.Errorf("publish args = %+v", pub)
-	}
-}
-
-func TestRunSkipsWhenNoMessages(t *testing.T) {
-	collector := &fakeCollector{result: CollectorResult{FallbackText: "静かな一日"}}
-	pub := &fakePublisher{}
-	note := &fakeNotifier{}
-	svc := newTestService(collector, &fakeSummarizer{}, note)
-	svc.Publisher = pub
-
-	result, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1"})
-	if err != nil {
-		t.Fatalf("Run error = %v", err)
-	}
-	if result.Posted || pub.channelID != "" {
-		t.Error("nothing should be published when there are no messages")
-	}
-	if len(note.errors) != 0 {
-		t.Errorf("no messages is not an error: %v", note.errors)
-	}
-}
-
-func TestRunFailsWhenNoHighlights(t *testing.T) {
-	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1}}
-	summarizer := &fakeSummarizer{responses: []func() (string, error){
-		func() (string, error) { return "", errors.New("gemini down") },
-	}}
-	pub := &fakePublisher{}
-	note := &fakeNotifier{}
-	svc := newTestService(collector, summarizer, note)
-	svc.Publisher = pub
-
-	result, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1"})
-	if !errors.Is(err, errNoHighlights) {
-		t.Fatalf("Run error = %v, want errNoHighlights", err)
-	}
-	if result.Posted || pub.channelID != "" {
-		t.Error("nothing should be published without highlights")
-	}
-	if len(note.errors) == 0 {
-		t.Error("operators should be notified")
-	}
-}
-
-func TestRunPublishFailure(t *testing.T) {
-	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1}}
-	summarizer := &fakeSummarizer{responses: []func() (string, error){okHighlights}}
-	svc := newTestService(collector, summarizer, &fakeNotifier{})
-	svc.Publisher = &fakePublisher{err: errors.New("discord down")}
-
-	if _, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1"}); err == nil {
-		t.Error("Run should propagate publish error")
 	}
 }
 
