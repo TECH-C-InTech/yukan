@@ -97,7 +97,9 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 				s.info(ctx, fmt.Sprintf("Gemini呼び出し開始 (%d/%d)", attempt, maxAttempts))
 				geminiStart := time.Now()
 				raw, err := s.Summarizer.Summarize(summaryCtx, prompt)
-				s.info(ctx, fmt.Sprintf("Gemini呼び出し終了 (%d/%d, 所要%s)", attempt, maxAttempts, formatDuration(time.Since(geminiStart))))
+				geminiElapsed := time.Since(geminiStart)
+				s.info(ctx, fmt.Sprintf("Gemini呼び出し終了 (%d/%d, 所要%s)", attempt, maxAttempts, formatDuration(geminiElapsed)))
+				slog.InfoContext(ctx, "gemini call finished", "attempt", attempt, "duration_seconds", geminiElapsed.Seconds(), "succeeded", err == nil)
 				attempted = attempt
 				if err != nil {
 					lastRawResponse = err.Error()
