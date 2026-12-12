@@ -63,21 +63,23 @@ func (p *Publisher) PostedSince(ctx context.Context, channelID, authorID string,
 	after := snowflakeAt(since)
 	var posted []*discordgo.Message
 	for range maxHistoryPages {
-		page, err := p.Session.ChannelMessages(channelID, historyPageSize, "", strconv.FormatUint(after, 10), "", discordgo.WithContext(ctx))
+		page, err := fetchMessages(ctx, p.Session, channelID, historyPageSize, "", strconv.FormatUint(after, 10))
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch channel history: %w", err)
 		}
-		for _, message := range page {
-			id, err := strconv.ParseUint(message.ID, 10, 64)
+		for _, rawID := range page.ids {
+			id, err := strconv.ParseUint(rawID, 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("unexpected message id %q: %w", message.ID, err)
+				return nil, fmt.Errorf("unexpected message id %q: %w", rawID, err)
 			}
 			after = max(after, id)
+		}
+		for _, message := range page.messages {
 			if message.Author != nil && message.Author.ID == authorID {
 				posted = append(posted, message)
 			}
 		}
-		if len(page) < historyPageSize {
+		if len(page.ids) < historyPageSize {
 			return posted, nil
 		}
 	}
