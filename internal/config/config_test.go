@@ -10,7 +10,8 @@ func setRequiredEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("DISCORD_BOT_TOKEN", "token")
 	t.Setenv("GEMINI_API_KEY", "key")
-	t.Setenv("YUKAN_SUMMARY_TARGETS", `{"prod":{"guild_id":"g-prod","channel_id":"c-prod"},"dev":{"guild_id":"g-dev","channel_id":"c-dev"}}`)
+	t.Setenv("YUKAN_STATE_BUCKET", "bucket")
+	t.Setenv("YUKAN_SUMMARY_TARGETS", `{"prod":{"guild_id":"g-prod","channel_id":"c-prod"},"dev":{"guild_id":"g-dev","channel_id":"c-dev","state_per_execution":true}}`)
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -31,6 +32,30 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.DefaultTarget != "prod" {
 		t.Errorf("DefaultTarget = %q, want prod", cfg.DefaultTarget)
+	}
+}
+
+func TestLoadRequiresStateBucket(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("YUKAN_STATE_BUCKET", "")
+
+	if _, err := Load(); err == nil {
+		t.Error("Load() should fail without YUKAN_STATE_BUCKET")
+	}
+}
+
+func TestLoadStatePerExecution(t *testing.T) {
+	setRequiredEnv(t)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Targets["prod"].StatePerExecution {
+		t.Error("prod should share state per edition")
+	}
+	if !cfg.Targets["dev"].StatePerExecution {
+		t.Error("dev should keep state per execution")
 	}
 }
 
