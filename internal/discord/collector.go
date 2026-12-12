@@ -215,7 +215,7 @@ func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, e
 				reachedOlderThanWindow = true
 				break
 			}
-			if !edition.Contains(timestamp) {
+			if !timestamp.Before(edition.End) {
 				continue
 			}
 

@@ -45,8 +45,8 @@ func TestBuildRequestSetsEdition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildRequest error = %v", err)
 	}
-	if got := req.Edition.Date(); got != "2026-12-12" {
-		t.Errorf("edition date = %s, want 2026-12-12", got)
+	if want := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC); !req.Edition.End.Equal(want) {
+		t.Errorf("edition end = %s, want %s", req.Edition.End, want)
 	}
 	if got := req.Edition.End.Sub(req.Edition.Start); got != 24*time.Hour {
 		t.Errorf("edition length = %s, want 24h", got)

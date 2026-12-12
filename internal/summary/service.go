@@ -85,7 +85,7 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 	}
 
 	workflowStart := result.WorkflowStart
-	s.info(ctx, fmt.Sprintf("トリガー開始 (target=%s, 夕刊=%s)", req.TargetName, req.Edition.Date()))
+	s.info(ctx, fmt.Sprintf("トリガー開始 (target=%s, 夕刊=%s)", req.TargetName, req.Edition.date()))
 	s.info(ctx, "メッセージ取得開始")
 
 	collectorResult, err := s.Collector.Collect(ctx, req.GuildID, req.BotID, req.Edition)

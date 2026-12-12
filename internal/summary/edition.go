@@ -22,12 +22,6 @@ func EditionAt(now time.Time, lookback time.Duration) Edition {
 	return Edition{Start: end.Add(-lookback), End: end}
 }
 
-// Date は夕刊の日付 (JST) を YYYY-MM-DD で返す。
-func (e Edition) Date() string {
+func (e Edition) date() string {
 	return e.End.In(jst).Format("2006-01-02")
-}
-
-// Contains は t が対象期間 (Start 以上 End 未満) に入るかを返す。
-func (e Edition) Contains(t time.Time) bool {
-	return !t.Before(e.Start) && t.Before(e.End)
 }
