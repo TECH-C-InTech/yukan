@@ -34,11 +34,11 @@ type ChannelDigest struct {
 
 // CollectorResult contains the data retrieved from Discord prior to summarization.
 type CollectorResult struct {
-	Digests       []ChannelDigest
-	FallbackText  string
-	TotalMessages int
-	// SkippedChannels は権限不足などで読めずスキップしたチャンネル数
-	SkippedChannels int
+	Digests          []ChannelDigest
+	FallbackText     string
+	TotalMessages    int
+	SkippedForbidden int
+	SkippedNotFound  int
 }
 
 // Request describes a summary workflow trigger.
