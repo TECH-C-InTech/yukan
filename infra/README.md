@@ -1,6 +1,6 @@
 # infra
 
-yukan の GCP インフラ (Cloud Run Jobs / Cloud Scheduler / Secret Manager / Artifact Registry / IAM / WIF) を Terraform で管理する。
+yukan の GCP インフラ (Cloud Run Jobs / Cloud Scheduler / Cloud Storage / Secret Manager / Artifact Registry / IAM / WIF) を Terraform で管理する。
 
 ## 運用フロー
 
@@ -14,9 +14,10 @@ yukan の GCP インフラ (Cloud Run Jobs / Cloud Scheduler / Secret Manager / 
 | --- | --- |
 | state | `gs://yukan-discord-bot-tfstate` (バージョニング有効、**手動作成・Terraform 管理外**) |
 | 認証 | GitHub Actions → WIF (`github` プール)。`TECH-C-InTech/yukan` 以外のリポジトリは attribute_condition で拒否。plan SA はこのリポジトリのどの ref からでも、deployer と apply の SA は `refs/heads/main` からだけなりすませる |
-| SA 分離 | plan: `yukan-tfaction-plan@` (viewer + バケットの設定と権限の読み取り) / apply: `yukan-tfaction-apply@` (editor + projectIamAdmin + storage.admin など) / CD: `yukan-deployer@` / ランタイム: `yukan-run@` (シークレット参照のみ) / Scheduler: `yukan-scheduler@` |
+| SA 分離 | plan: `yukan-tfaction-plan@` (viewer + バケットの設定と権限の読み取り) / apply: `yukan-tfaction-apply@` (editor + projectIamAdmin + storage.admin など) / CD: `yukan-deployer@` / ランタイム: `yukan-run@` (シークレットの参照と、状態用バケットの読み書きのみ) / Scheduler: `yukan-scheduler@` |
 | Cloud Run Jobs | `discord-yukan` (prod ターゲット) + `discord-yukan-stg` (dev ターゲット)。`max_retries = 0`、`timeout = 900s`。イメージは CD が `jobs update` で更新し、Terraform は無視する |
 | Scheduler | `yukan-daily-summary` が 19:00 JST に `discord-yukan` を起動する。`yukan-daily-summary-stg` は一時停止したまま置き、起動経路の確認に使う。どちらも `yukan-scheduler@` の OAuth アクセストークンで `jobs:run` を呼ぶ |
+| Cloud Storage | `yukan-discord-bot-editions` に夕刊の配信状態を保存する。非公開 (公開アクセス防止を強制)、90日で削除。読み書きできるのは `yukan-run@` だけ |
 | invoker | Job の `roles/run.invoker` は `yukan-scheduler@` のみ (authoritative binding)。手動実行はプロジェクトのオーナー権限で行う |
 
 ## stg Job の手動実行
