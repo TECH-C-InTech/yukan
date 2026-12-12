@@ -6,6 +6,7 @@ resource "google_project_service" "apis" {
     "artifactregistry.googleapis.com",
     "iamcredentials.googleapis.com",
     "iam.googleapis.com",
+    "storage.googleapis.com",
   ])
 
   service            = each.value

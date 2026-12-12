@@ -28,7 +28,7 @@ resource "google_service_account_iam_member" "deployer_act_as_run" {
   member             = google_service_account.deployer.member
 }
 
-# ランタイム SA はシークレット2つの参照のみ (プロジェクトレベル権限なし)
+# ランタイム SA はシークレット2つの参照と、状態用バケットの読み書きのみ (プロジェクトレベル権限なし)
 resource "google_secret_manager_secret_iam_member" "run_secret_access" {
   for_each = {
     discord_bot_token = google_secret_manager_secret.discord_bot_token.secret_id
