@@ -90,6 +90,11 @@ resource "google_cloud_run_v2_job" "yukan" {
           name  = "YUKAN_SUMMARY_TARGETS"
           value = jsonencode(var.summary_targets)
         }
+
+        env {
+          name  = "YUKAN_STATE_BUCKET"
+          value = google_storage_bucket.editions.name
+        }
       }
     }
   }
