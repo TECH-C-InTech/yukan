@@ -1,6 +1,10 @@
 package discord
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -85,5 +89,30 @@ func TestSnowflakeAt(t *testing.T) {
 	}
 	if got := snowflakeAt(time.Date(2014, 1, 1, 0, 0, 0, 0, time.UTC)); got != 0 {
 		t.Errorf("snowflakeAt before the Discord epoch = %d, want 0", got)
+	}
+}
+
+func TestSkipReasonOf(t *testing.T) {
+	restError := func(status int) error {
+		return fmt.Errorf("wrapped: %w", &discordgo.RESTError{Response: &http.Response{StatusCode: status}})
+	}
+	tests := []struct {
+		name string
+		err  error
+		want skipReason
+	}{
+		{"403 は権限がない", restError(http.StatusForbidden), skippedForbidden},
+		{"404 はチャンネルが無い", restError(http.StatusNotFound), skippedNotFound},
+		{"500 は読み飛ばさない", restError(http.StatusInternalServerError), notSkipped},
+		{"429 は読み飛ばさない", restError(http.StatusTooManyRequests), notSkipped},
+		{"タイムアウトは読み飛ばさない", context.DeadlineExceeded, notSkipped},
+		{"解析の失敗は読み飛ばさない", errors.New("failed to decode message list"), notSkipped},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := skipReasonOf(tt.err); got != tt.want {
+				t.Errorf("skipReasonOf = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

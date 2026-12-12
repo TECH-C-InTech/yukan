@@ -222,7 +222,7 @@ func TestGenerateNoMessages(t *testing.T) {
 }
 
 func TestGenerateReportsSkippedChannels(t *testing.T) {
-	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1, SkippedChannels: 16}}
+	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1, SkippedForbidden: 2, SkippedNotFound: 1}}
 	summarizer := &fakeSummarizer{responses: []func() (string, error){okHighlights}}
 	note := &fakeNotifier{}
 
@@ -231,7 +231,7 @@ func TestGenerateReportsSkippedChannels(t *testing.T) {
 	}
 	found := false
 	for _, msg := range note.infos {
-		if strings.Contains(msg, "16件スキップ") {
+		if strings.Contains(msg, "権限がない=2件, チャンネルが無い=1件") {
 			found = true
 		}
 	}

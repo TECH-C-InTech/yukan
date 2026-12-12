@@ -61,8 +61,8 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 	}
 
 	s.info(ctx, fmt.Sprintf("メッセージ取得終了 (チャンネル=%d, メッセージ=%d, 所要%s)", len(collectorResult.Digests), collectorResult.TotalMessages, formatDuration(time.Since(workflowStart))))
-	if collectorResult.SkippedChannels > 0 {
-		s.info(ctx, fmt.Sprintf("取得できないチャンネルを%d件スキップしました", collectorResult.SkippedChannels))
+	if collectorResult.SkippedForbidden > 0 || collectorResult.SkippedNotFound > 0 {
+		s.info(ctx, fmt.Sprintf("読めないチャンネルをスキップしました (権限がない=%d件, チャンネルが無い=%d件)", collectorResult.SkippedForbidden, collectorResult.SkippedNotFound))
 	}
 
 	finalMessage := collectorResult.FallbackText
