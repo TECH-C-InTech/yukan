@@ -18,6 +18,7 @@ yukan の GCP インフラ (Cloud Run Jobs / Cloud Scheduler / Cloud Storage / S
 | Cloud Run Jobs | `discord-yukan` (prod ターゲット) + `discord-yukan-stg` (dev ターゲット)。`max_retries = 0`、`timeout = 900s`。イメージは CD が `jobs update` で更新し、Terraform は無視する |
 | Scheduler | `yukan-daily-summary` が 19:00 JST に `discord-yukan` を起動する。`yukan-daily-summary-stg` は一時停止したまま置き、起動経路の確認に使う。どちらも `yukan-scheduler@` の OAuth アクセストークンで `jobs:run` を呼ぶ |
 | Cloud Storage | `yukan-discord-bot-editions` に夕刊の配信状態を保存する。非公開 (公開アクセス防止を強制)、90日で削除。オブジェクトを読み書きできるのは `yukan-run@` とプロジェクトのオーナーだけ (バケット作成時に付く閲覧者・編集者向けの既定の権限は、authoritative な policy で外している) |
+| 監視 | Cloud Monitoring が、本番 Job の実行の失敗と、Scheduler のエラーをメールで通知する。通知先のアドレスは GitHub Actions の Secrets の `ALERT_EMAIL` から渡す (リポジトリには書かない)。Gemini の応答時間は、ログベースの指標 `yukan/gemini_duration_seconds` に残す |
 | invoker | Job の `roles/run.invoker` は `yukan-scheduler@` のみ (authoritative binding)。手動実行はプロジェクトのオーナー権限で行う |
 
 ## stg Job の手動実行
@@ -35,6 +36,18 @@ gcloud scheduler jobs resume yukan-daily-summary-stg --location asia-northeast1 
 gcloud scheduler jobs run yukan-daily-summary-stg --location asia-northeast1 --project yukan-discord-bot
 gcloud scheduler jobs pause yukan-daily-summary-stg --location asia-northeast1 --project yukan-discord-bot
 ```
+
+## 通知が来たとき
+
+| 通知 | 届く場所 | 意味と対応 |
+| --- | --- | --- |
+| 「配信が遅れています」 | Discord のログチャンネル | 19:10 を過ぎても投稿できていない。22:55 まで5分おきに自動でやり直すので、まずは待つ。直前のエラーの通知で原因 (Gemini、Discord、Cloud Storage) を確かめる |
+| 「遅れて配信しました」 | Discord のログチャンネル | 自動で回復した。対応は不要。原因だけ確かめておく |
+| 「配信できませんでした」 | Discord のログチャンネル | 23:00 の最後の実行も失敗した。原因を直してから `gcloud run jobs execute discord-yukan --region asia-northeast1 --project yukan-discord-bot --wait` で手動実行する。翌日の 19:00 より前なら、その日の夕刊として投稿される |
+| 「本番 Job の実行が失敗した」 | メール | Job が失敗で終わった (メモリ不足やタイムアウトで強制終了された場合も含む)。Cloud Run の実行のログを見る。19:00〜22:55 は自動でやり直す |
+| 「Scheduler が Job を起動できなかった」 | メール | Job が起動していないので、Discord には何も出ない。Scheduler のログでエラーを確かめる (権限、宛先の誤り)。直るまでは上のコマンドで手動実行する |
+
+Scheduler そのものが止まっている場合 (一時停止、削除) は、どの通知も届かない。Scheduler は Terraform で管理しているので、`terraform plan` に差分が出ていないかで確かめる。
 
 ## 配信状態の確認と直し方
 
