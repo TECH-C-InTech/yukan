@@ -198,18 +198,18 @@ func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, e
 			return nil, false, ctx.Err()
 		}
 
-		messages, err := c.Session.ChannelMessages(ch.ID, c.FetchLimit, beforeID, "", "")
+		page, err := fetchMessages(ctx, c.Session, ch.ID, c.FetchLimit, beforeID, "")
 		if err != nil {
 			slog.WarnContext(ctx, "failed to fetch channel messages", "channel_id", ch.ID, "error", err)
 			failedFetch = true
 			break
 		}
-		if len(messages) == 0 {
+		if len(page.ids) == 0 {
 			break
 		}
 
 		reachedOlderThanWindow := false
-		for _, msg := range messages {
+		for _, msg := range page.messages {
 			timestamp := msg.Timestamp
 			if timestamp.Before(edition.Start) {
 				reachedOlderThanWindow = true
@@ -235,11 +235,11 @@ func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, e
 			collected = append(collected, digest)
 		}
 
-		if reachedOlderThanWindow || len(messages) < c.FetchLimit {
+		if reachedOlderThanWindow || len(page.ids) < c.FetchLimit {
 			break
 		}
 
-		beforeID = messages[len(messages)-1].ID
+		beforeID = page.ids[len(page.ids)-1]
 	}
 
 	if failedFetch || len(collected) == 0 {
