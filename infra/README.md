@@ -16,7 +16,7 @@ yukan の GCP インフラ (Cloud Run Jobs / Cloud Scheduler / Cloud Storage / S
 | 認証 | GitHub Actions → WIF (`github` プール)。`TECH-C-InTech/yukan` 以外のリポジトリは attribute_condition で拒否。plan SA はこのリポジトリのどの ref からでも、deployer と apply の SA は `refs/heads/main` からだけなりすませる |
 | SA 分離 | plan: `yukan-tfaction-plan@` (viewer + バケットの設定と権限の読み取り) / apply: `yukan-tfaction-apply@` (editor + projectIamAdmin + storage.admin など) / CD: `yukan-deployer@` / ランタイム: `yukan-run@` (シークレットの参照と、状態用バケットの読み書きのみ) / Scheduler: `yukan-scheduler@` |
 | Cloud Run Jobs | `discord-yukan` (prod ターゲット) + `discord-yukan-stg` (dev ターゲット)。`max_retries = 0`、`timeout = 900s`。イメージは CD が `jobs update` で更新し、Terraform は無視する |
-| Scheduler | `yukan-daily-summary` が 19:00〜22:55 JST の5分おきに `discord-yukan` を起動する。投稿済みなら何もせず終わるので、19:00 に失敗した日だけ後の起動がやり直しになる。`yukan-daily-summary-deadline` は 23:00 に最後の1回を起動し、失敗したら断念として通知する。`yukan-daily-summary-stg` は一時停止したまま置き、起動経路の確認に使う。どれも `yukan-scheduler@` の OAuth アクセストークンで `jobs:run` を呼ぶ |
+| Scheduler | `yukan-daily-summary` が 19:00・19:10・19:30 JST に、`yukan-daily-summary-retry` が 20:00・21:00・22:00・23:00 JST に `discord-yukan` を起動する。投稿済みなら何もせず終わるので、19:00 に失敗した日だけ後の起動がやり直しになる。23:00 が最後の1回で、失敗したら断念として通知する。`yukan-daily-summary-stg` は一時停止したまま置き、起動経路の確認に使う。どれも `yukan-scheduler@` の OAuth アクセストークンで `jobs:run` を呼ぶ |
 | Cloud Storage | `yukan-discord-bot-editions` に夕刊の配信状態を保存する。非公開 (公開アクセス防止を強制)、90日で削除。オブジェクトを読み書きできるのは `yukan-run@` とプロジェクトのオーナーだけ (バケット作成時に付く閲覧者・編集者向けの既定の権限は、authoritative な policy で外している) |
 | 監視 | Cloud Monitoring が、本番 Job の実行の失敗と、Scheduler のエラーをメールで通知する。通知先のアドレスは GitHub Actions の Secrets の `ALERT_EMAIL` から渡す (リポジトリには書かない)。Gemini の応答時間は、ログベースの指標 `yukan/gemini_duration_seconds` に残す |
 | invoker | Job の `roles/run.invoker` は `yukan-scheduler@` のみ (authoritative binding)。手動実行はプロジェクトのオーナー権限で行う |
@@ -41,10 +41,10 @@ gcloud scheduler jobs pause yukan-daily-summary-stg --location asia-northeast1 -
 
 | 通知 | 届く場所 | 意味と対応 |
 | --- | --- | --- |
-| 「配信が遅れています」 | Discord のログチャンネル | 19:10 を過ぎても投稿できていない。22:55 まで5分おきに自動でやり直すので、まずは待つ。直前のエラーの通知で原因 (Gemini、Discord、Cloud Storage) を確かめる |
+| 「配信が遅れています」 | Discord のログチャンネル | 19:10 を過ぎても投稿できていない。19:30 と、20:00〜23:00 の毎時に自動でやり直すので、まずは待つ。直前のエラーの通知で原因 (Gemini、Discord、Cloud Storage) を確かめる |
 | 「遅れて配信しました」 | Discord のログチャンネル | 自動で回復した。対応は不要。原因だけ確かめておく |
 | 「配信できませんでした」 | Discord のログチャンネル | 23:00 の最後の実行も失敗した。原因を直してから `gcloud run jobs execute discord-yukan --region asia-northeast1 --project yukan-discord-bot --wait` で手動実行する。翌日の 19:00 より前なら、その日の夕刊として投稿される |
-| 「本番 Job の実行が失敗した」 | メール | Job が失敗で終わった (メモリ不足やタイムアウトで強制終了された場合も含む)。Cloud Run の実行のログを見る。19:00〜22:55 は自動でやり直す |
+| 「本番 Job の実行が失敗した」 | メール | Job が失敗で終わった (メモリ不足やタイムアウトで強制終了された場合も含む)。Cloud Run の実行のログを見る。23:00 までは、次の起動で自動でやり直す |
 | 「Scheduler が Job を起動できなかった」 | メール | Job が起動していないので、Discord には何も出ない。Scheduler のログでエラーを確かめる (権限、宛先の誤り)。直るまでは上のコマンドで手動実行する |
 
 Scheduler そのものが止まっている場合 (一時停止、削除) は、どの通知も届かない。Scheduler は Terraform で管理しているので、`terraform plan` に差分が出ていないかで確かめる。
@@ -66,11 +66,11 @@ gcloud storage ls gs://yukan-discord-bot-editions/locks/prod/
 
 ## ロールバック
 
-**5分おきの起動は、配信状態を使うコード (#62 以降) とセットでしか使えない。** 状態を知らない古いイメージが5分おきに起動されると、起動のたびに投稿する。
+**1日に複数回の起動は、配信状態を使うコード (#62 以降) とセットでしか使えない。** 状態を知らない古いイメージが何度も起動されると、起動のたびに投稿する。
 
 | 戻したいもの | やること |
 | --- | --- |
-| 5分おきの起動だけをやめる | Scheduler の `schedule` を `0 19 * * *` に戻す PR を出す。急ぐときは `gcloud scheduler jobs pause yukan-daily-summary` と `yukan-daily-summary-deadline` の一時停止を先に行い、19:00 は手動実行する |
+| やり直しの起動だけをやめる | `yukan-daily-summary` の `schedule` を `0 19 * * *` に戻し、`yukan-daily-summary-retry` を消す PR を出す。急ぐときは、先に `gcloud scheduler jobs pause yukan-daily-summary-retry` で一時停止する (19:10 と 19:30 の起動は残る) |
 | アプリを #62 より前のイメージに戻す | **先に** Scheduler を上のとおり戻してから、イメージを戻す |
 | アプリを #62 以降のイメージに戻す | イメージだけ戻せばよい |
 

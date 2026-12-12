@@ -50,7 +50,7 @@ resource "google_monitoring_alert_policy" "job_failed" {
 
   documentation {
     mime_type = "text/markdown"
-    content   = "本番の夕刊 Job (`discord-yukan`) の実行が失敗しました。19:00〜22:55 は5分おきに自動でやり直します。対応手順は infra/README.md の「通知が来たとき」を参照してください。"
+    content   = "本番の夕刊 Job (`discord-yukan`) の実行が失敗しました。23:00 までは、次の起動 (19:10・19:30・20:00 以降の毎時) で自動でやり直します。対応手順は infra/README.md の「通知が来たとき」を参照してください。"
   }
 
   notification_channels = [google_monitoring_notification_channel.admin_email.name]

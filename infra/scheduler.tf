@@ -1,7 +1,7 @@
 resource "google_cloud_scheduler_job" "daily" {
   name      = "yukan-daily-summary"
   region    = var.region
-  schedule  = "*/5 19-22 * * *"
+  schedule  = "0,10,30 19 * * *"
   time_zone = "Asia/Tokyo"
 
   http_target {
@@ -17,10 +17,10 @@ resource "google_cloud_scheduler_job" "daily" {
   depends_on = [google_project_service.apis]
 }
 
-resource "google_cloud_scheduler_job" "deadline" {
-  name      = "yukan-daily-summary-deadline"
+resource "google_cloud_scheduler_job" "hourly_retry" {
+  name      = "yukan-daily-summary-retry"
   region    = var.region
-  schedule  = "0 23 * * *"
+  schedule  = "0 20-23 * * *"
   time_zone = "Asia/Tokyo"
 
   http_target {
