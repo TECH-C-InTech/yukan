@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -54,7 +55,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	req, err := buildRequest(cfg, *targetFlag, botID)
+	req, err := buildRequest(cfg, *targetFlag, botID, time.Now())
 	if err != nil {
 		return err
 	}
@@ -83,7 +84,6 @@ func run(ctx context.Context, args []string) error {
 	service := &summary.Service{
 		Collector: &discord.Collector{
 			Session:        session,
-			Lookback:       cfg.Summary.Lookback,
 			FetchLimit:     cfg.Summary.FetchLimit,
 			MaxConcurrency: cfg.Summary.MaxConcurrency,
 		},
@@ -94,7 +94,6 @@ func run(ctx context.Context, args []string) error {
 			MessageCharBudget: cfg.Summary.MessageCharBudget,
 			MaxHighlights:     cfg.Summary.MaxHighlights,
 			MaxAttempts:       cfg.Summary.MaxAttempts,
-			Lookback:          cfg.Summary.Lookback,
 		},
 	}
 
@@ -104,7 +103,7 @@ func run(ctx context.Context, args []string) error {
 	return nil
 }
 
-func buildRequest(cfg config.Config, targetName, botID string) (summary.Request, error) {
+func buildRequest(cfg config.Config, targetName, botID string, now time.Time) (summary.Request, error) {
 	if targetName == "" {
 		targetName = cfg.DefaultTarget
 	}
@@ -117,5 +116,6 @@ func buildRequest(cfg config.Config, targetName, botID string) (summary.Request,
 		GuildID:    target.SourceGuildID,
 		ChannelID:  target.ChannelID,
 		BotID:      botID,
+		Edition:    summary.EditionAt(now, cfg.Summary.Lookback),
 	}, nil
 }

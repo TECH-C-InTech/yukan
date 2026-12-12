@@ -1,6 +1,6 @@
 # Yukan
 
-Yukan は Discord サーバー内の過去 24 時間分のメッセージを収集し、Gemini API を使って夕刊ダイジェストを生成・投稿する自動化ボットです。  
+Yukan は Discord サーバー内の 24 時間分 (前日 19:00〜当日 19:00、JST) のメッセージを収集し、Gemini API を使って夕刊ダイジェストを生成・投稿する自動化ボットです。  
 Cloud Run Jobs として1回実行するごとに、決まったチャンネルへハイライトを届けて終了します。
 
 ## アーキテクチャ概要
@@ -30,6 +30,14 @@ Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
    `make run` は dev ターゲット向けの夕刊を1回投稿して終了します。ターゲットは `-target` 引数で指定し、省略すると `YUKAN_DEFAULT_TARGET` を使います。
 4. 投稿したら終了コード 0、失敗したら 1 で終わります。対象期間のメッセージが0件のときは投稿せず 0 で終わります。
 
+## 夕刊の日付と集計期間
+夕刊は「直近に過ぎた 19:00 (JST)」を締めとし、そこまでの 24 時間を集計します。いつ実行しても同じ期間になります。
+
+| 実行した時刻 (JST) | 対象の夕刊 |
+| --- | --- |
+| 19:00 以降 | 当日の夕刊 (前日 19:00〜当日 19:00) |
+| 19:00 より前 | 前日の夕刊 (前々日 19:00〜前日 19:00) |
+
 ## 主要環境変数
 | 変数 | 必須 | 説明 |
 | --- | --- | --- |
@@ -39,7 +47,7 @@ Cloud Scheduler ──► Cloud Run Job (1回実行して終了)
 | `YUKAN_LOG_CHANNEL_ID` |  | ログ通知先 Discord チャンネル ID |
 | `YUKAN_DEFAULT_TARGET` |  | `-target` 省略時に使うターゲット名 (既定: `prod`) |
 | `YUKAN_SUMMARY_TARGETS` | ✅ | `{"prod":{"guild_id":"...","channel_id":"..."},"dev":{...}}` の JSON (本番値は `infra/` の Terraform が注入) |
-| `YUKAN_SUMMARY_LOOKBACK_HOURS` |  | メッセージ収集のルックバック時間 (既定 24) |
+| `YUKAN_SUMMARY_LOOKBACK_HOURS` |  | 集計期間の長さ。締めの 19:00 から何時間さかのぼるか (既定 24) |
 | `YUKAN_SUMMARY_FETCH_LIMIT` |  | チャンネルごとのページングサイズ (既定 100) |
 | `YUKAN_SUMMARY_MESSAGE_BUDGET` |  | 見出しメッセージ最大文字数 (既定 1800) |
 | `YUKAN_SUMMARY_MAX_HIGHLIGHTS` |  | Gemini に要求する最大ハイライト数 (既定 3) |

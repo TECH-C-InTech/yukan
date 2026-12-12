@@ -1,7 +1,6 @@
 package summary
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -70,18 +69,18 @@ func TestComposeFinalMessage(t *testing.T) {
 	highlights := []Highlight{{Title: "t", Description: "d", Link: "l"}}
 
 	t.Run("with highlights returns dated header", func(t *testing.T) {
-		got := composeFinalMessage(highlights, "fallback", 1800)
-		if !strings.HasPrefix(got, "[**夕刊**] ") {
-			t.Errorf("got %q", got)
+		got := composeFinalMessage(highlights, "fallback", 1800, testEdition)
+		if want := "[**夕刊**] 2026年12月12日"; got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	})
 	t.Run("no highlights returns fallback", func(t *testing.T) {
-		if got := composeFinalMessage(nil, " fb ", 1800); got != "fb" {
+		if got := composeFinalMessage(nil, " fb ", 1800, testEdition); got != "fb" {
 			t.Errorf("got %q", got)
 		}
 	})
 	t.Run("no highlights no fallback", func(t *testing.T) {
-		if got := composeFinalMessage(nil, "", 1800); got != "" {
+		if got := composeFinalMessage(nil, "", 1800, testEdition); got != "" {
 			t.Errorf("got %q", got)
 		}
 	})

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -17,7 +16,6 @@ import (
 // Collector fetches recent messages from Discord.
 type Collector struct {
 	Session    *discordgo.Session
-	Lookback   time.Duration
 	FetchLimit int
 	// MaxConcurrency controls how many channels are fetched in parallel.
 	MaxConcurrency int
@@ -27,8 +25,8 @@ const (
 	fallbackNoMessages = "過去24時間のメッセージはありません"
 )
 
-// Collect gathers messages from the target guild within the configured lookback window.
-func (c *Collector) Collect(ctx context.Context, guildID, botID string) (summary.CollectorResult, error) {
+// Collect gathers messages from the target guild within the edition window.
+func (c *Collector) Collect(ctx context.Context, guildID, botID string, edition summary.Edition) (summary.CollectorResult, error) {
 	var empty summary.CollectorResult
 
 	if guildID == "" {
@@ -42,9 +40,6 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string) (summary
 	if err != nil {
 		return empty, fmt.Errorf("チャンネル一覧の取得に失敗しました: %w", err)
 	}
-
-	now := time.Now()
-	cutoff := now.Add(-c.Lookback)
 
 	var (
 		channels    []*discordgo.Channel
@@ -92,7 +87,7 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string) (summary
 			if th == nil || th.ThreadMetadata == nil {
 				continue
 			}
-			if th.ThreadMetadata.ArchiveTimestamp.Before(cutoff) {
+			if th.ThreadMetadata.ArchiveTimestamp.Before(edition.Start) {
 				continue
 			}
 			appendChannel(th)
@@ -139,7 +134,7 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string) (summary
 			}
 			defer func() { <-sem }()
 
-			digest, skipped, err := c.collectChannel(ctx, guildID, botID, cutoff, channel, parentNames, memberNames)
+			digest, skipped, err := c.collectChannel(ctx, guildID, botID, edition, channel, parentNames, memberNames)
 			if err != nil {
 				setErr(err)
 				cancel()
@@ -191,7 +186,7 @@ func fallbackMessage(total int) string {
 	return ""
 }
 
-func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, cutoff time.Time, ch *discordgo.Channel, parentNames map[string]string, memberNames *nameCache) (*summary.ChannelDigest, bool, error) {
+func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, edition summary.Edition, ch *discordgo.Channel, parentNames map[string]string, memberNames *nameCache) (*summary.ChannelDigest, bool, error) {
 	displayName := channelDisplayName(ch, parentNames)
 
 	collected := make([]summary.MessageDigest, 0, c.FetchLimit)
@@ -216,9 +211,12 @@ func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, c
 		reachedOlderThanWindow := false
 		for _, msg := range messages {
 			timestamp := msg.Timestamp
-			if timestamp.Before(cutoff) {
+			if timestamp.Before(edition.Start) {
 				reachedOlderThanWindow = true
 				break
+			}
+			if !timestamp.Before(edition.End) {
+				continue
 			}
 
 			if botID != "" && msg.Author != nil && msg.Author.ID == botID {

@@ -20,7 +20,7 @@ var errNoHighlights = errors.New("no highlights to publish")
 
 // MessageCollector は要約対象メッセージの収集を抽象化する (テストでフェイクを注入する)。
 type MessageCollector interface {
-	Collect(ctx context.Context, guildID, botID string) (CollectorResult, error)
+	Collect(ctx context.Context, guildID, botID string, edition Edition) (CollectorResult, error)
 }
 
 // Publisher は生成した夕刊の投稿を抽象化する。
@@ -77,15 +77,18 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 	if req.GuildID == "" {
 		return result, fmt.Errorf("guild id is required")
 	}
+	if req.Edition.End.IsZero() {
+		return result, fmt.Errorf("edition is required")
+	}
 	if s == nil || s.Collector == nil {
 		return result, fmt.Errorf("collector is not configured")
 	}
 
 	workflowStart := result.WorkflowStart
-	s.info(ctx, fmt.Sprintf("トリガー開始 (target=%s)", req.TargetName))
+	s.info(ctx, fmt.Sprintf("トリガー開始 (target=%s, 夕刊=%s)", req.TargetName, req.Edition.date()))
 	s.info(ctx, "メッセージ取得開始")
 
-	collectorResult, err := s.Collector.Collect(ctx, req.GuildID, req.BotID)
+	collectorResult, err := s.Collector.Collect(ctx, req.GuildID, req.BotID, req.Edition)
 	if err != nil {
 		s.error(ctx, fmt.Sprintf("メッセージ取得失敗 (%s)", err))
 		return result, err
@@ -105,7 +108,7 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 			summaryCtx = context.Background()
 		}
 
-		prompt := buildSummaryPrompt(collectorResult.Digests, s.Config.MaxHighlights, s.Config.Lookback)
+		prompt := buildSummaryPrompt(collectorResult.Digests, s.Config.MaxHighlights, req.Edition.End.Sub(req.Edition.Start))
 		if prompt == "" {
 			s.info(ctx, "Gemini呼び出しスキップ (プロンプトなし)")
 		} else {
@@ -139,7 +142,7 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 					continue
 				}
 				highlights = summaryHighlights
-				finalMessage = composeFinalMessage(highlights, collectorResult.FallbackText, s.Config.MessageCharBudget)
+				finalMessage = composeFinalMessage(highlights, collectorResult.FallbackText, s.Config.MessageCharBudget, req.Edition)
 				slog.InfoContext(ctx, "gemini attempt succeeded", "attempt", attempt, "max_attempts", maxAttempts, "highlights", len(highlights))
 				break
 			}

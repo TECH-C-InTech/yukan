@@ -47,6 +47,7 @@ type Request struct {
 	GuildID    string
 	ChannelID  string
 	BotID      string
+	Edition    Edition
 }
 
 // Result contains the final message payload ready for posting.
@@ -66,8 +67,6 @@ type Config struct {
 	MessageCharBudget int
 	MaxHighlights     int
 	MaxAttempts       int
-	// Lookback はプロンプトの「過去N時間」表記に使う (収集期間と揃える)
-	Lookback time.Duration
 }
 
 // Summarizer は収集メッセージの要約を生成し、構造化ハイライトの生 JSON を返す。
