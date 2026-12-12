@@ -2,6 +2,7 @@ package discord
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -69,5 +70,20 @@ func TestDisplayNameFromMember(t *testing.T) {
 	}
 	if got := displayNameFromMember(nil); got != "" {
 		t.Errorf("nil member should return empty, got %q", got)
+	}
+}
+
+func TestSnowflakeAt(t *testing.T) {
+	const documentedID = 175928847299117063
+	documentedTime := time.Date(2016, 4, 30, 11, 18, 25, 796_000_000, time.UTC)
+
+	if got := snowflakeAt(documentedTime); got>>22 != documentedID>>22 || got > documentedID {
+		t.Errorf("snowflakeAt = %d, want the first id of the millisecond of %d", got, documentedID)
+	}
+	if got := snowflakeAt(documentedTime.Add(time.Millisecond)); got <= documentedID {
+		t.Errorf("snowflakeAt of the next millisecond = %d, want greater than %d", got, documentedID)
+	}
+	if got := snowflakeAt(time.Date(2014, 1, 1, 0, 0, 0, 0, time.UTC)); got != 0 {
+		t.Errorf("snowflakeAt before the Discord epoch = %d, want 0", got)
 	}
 }

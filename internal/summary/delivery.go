@@ -2,6 +2,8 @@ package summary
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,16 +16,18 @@ import (
 	"yukan/internal/state"
 )
 
-var (
-	errNoHighlights      = errors.New("no highlights to publish")
-	errPostingIncomplete = errors.New("previous execution stopped while posting")
+var errNoHighlights = errors.New("no highlights to publish")
+
+const (
+	unlockTimeout   = 10 * time.Second
+	reconcileMargin = time.Minute
+	nonceLength     = 25
 )
 
-const unlockTimeout = 10 * time.Second
-
-// Publisher は夕刊のメッセージ1件の投稿を抽象化する。
+// Publisher は夕刊のメッセージの投稿と、投稿済みメッセージの取得を抽象化する。
 type Publisher interface {
-	Post(ctx context.Context, channelID, content string, embed *discordgo.MessageEmbed) (messageID string, err error)
+	Post(ctx context.Context, channelID, content string, embed *discordgo.MessageEmbed, nonce string) (messageID string, err error)
+	PostedSince(ctx context.Context, channelID, authorID string, since time.Time) ([]*discordgo.Message, error)
 }
 
 // EditionStore は夕刊の配信状態とロックの保存先を抽象化する。
@@ -41,7 +45,7 @@ func (r Request) stateKey() string {
 	return key
 }
 
-// Run は夕刊を1回だけ投稿する。投稿済みなら何もせず、要約済みなら保存した要約から再開する。
+// Run は夕刊を1回だけ投稿する。投稿済みなら何もせず、途中まで進んでいれば続きから再開する。
 func (s *Service) Run(ctx context.Context, req Request) (Result, error) {
 	ctx = notifier.WithTarget(ctx, req.TargetName)
 	result := Result{WorkflowStart: time.Now()}
@@ -130,6 +134,23 @@ type outgoingMessage struct {
 	embed   *discordgo.MessageEmbed
 }
 
+func (m outgoingMessage) nonce(key string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%s/%d", key, m.kind, m.index))
+	return hex.EncodeToString(sum[:])[:nonceLength]
+}
+
+func (m outgoingMessage) matches(posted *discordgo.Message) bool {
+	if m.embed == nil {
+		return len(posted.Embeds) == 0 && strings.TrimSpace(posted.Content) == strings.TrimSpace(m.content)
+	}
+	if len(posted.Embeds) != 1 {
+		return false
+	}
+	got := posted.Embeds[0]
+	return strings.TrimSpace(got.Title) == strings.TrimSpace(m.embed.Title) &&
+		strings.TrimSpace(got.Description) == strings.TrimSpace(m.embed.Description)
+}
+
 func pendingMessages(record state.Record) []outgoingMessage {
 	recorded := make(map[string]bool, len(record.Messages))
 	for _, message := range record.Messages {
@@ -149,14 +170,52 @@ func pendingMessages(record state.Record) []outgoingMessage {
 	return pending
 }
 
-func (s *Service) deliver(ctx context.Context, req Request, key string, record *state.Record, generation int64) (int, error) {
-	pending := pendingMessages(*record)
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
 
-	if record.Status == state.StatusPosting && len(pending) > 0 {
-		s.error(ctx, fmt.Sprintf("前回の実行が投稿の途中で止まっています。どこまで投稿できたか分からないため投稿しません (記録済み=%d件, 未記録=%d件, target=%s channel=%s)", len(record.Messages), len(pending), req.TargetName, req.ChannelID))
-		return 0, errPostingIncomplete
+func (s *Service) reconcile(ctx context.Context, req Request, record *state.Record, pending []outgoingMessage) ([]outgoingMessage, error) {
+	if req.BotID == "" {
+		return nil, fmt.Errorf("bot id is required to reconcile")
 	}
 
+	since := req.Edition.End
+	if started := record.PostingStartedAt.Add(-reconcileMargin); started.After(since) {
+		since = started
+	}
+	history, err := s.Publisher.PostedSince(ctx, req.ChannelID, req.BotID, since)
+	if err != nil {
+		return nil, err
+	}
+
+	taken := make(map[string]bool, len(record.Messages))
+	for _, message := range record.Messages {
+		taken[message.ID] = true
+	}
+
+	var missing []outgoingMessage
+	for _, message := range pending {
+		found := ""
+		for _, posted := range history {
+			if !taken[posted.ID] && message.matches(posted) {
+				found = posted.ID
+				break
+			}
+		}
+		if found == "" {
+			missing = append(missing, message)
+			continue
+		}
+		taken[found] = true
+		record.Messages = append(record.Messages, state.Message{Kind: message.kind, Index: message.index, ID: found})
+	}
+	return missing, nil
+}
+
+func (s *Service) deliver(ctx context.Context, req Request, key string, record *state.Record, generation int64) (int, error) {
 	save := func() error {
 		next, err := s.Store.Save(ctx, key, *record, generation)
 		if err != nil {
@@ -167,16 +226,33 @@ func (s *Service) deliver(ctx context.Context, req Request, key string, record *
 		return nil
 	}
 
-	if record.Status == state.StatusGenerated {
+	pending := pendingMessages(*record)
+
+	switch {
+	case record.Status == state.StatusGenerated:
 		record.Status = state.StatusPosting
+		record.PostingStartedAt = s.now()
 		if err := save(); err != nil {
 			return 0, err
 		}
+	case len(pending) > 0:
+		missing, err := s.reconcile(ctx, req, record, pending)
+		if err != nil {
+			s.error(ctx, fmt.Sprintf("前回の実行が投稿の途中で止まっていますが、チャンネルの履歴と照合できなかったため投稿しません (%s)", err))
+			return 0, err
+		}
+		s.info(ctx, fmt.Sprintf("前回の実行が投稿の途中で止まっていたため、チャンネルの履歴と照合しました (投稿済みを確認=%d件, これから投稿=%d件)", len(pending)-len(missing), len(missing)))
+		if len(missing) < len(pending) {
+			if err := save(); err != nil {
+				return 0, err
+			}
+		}
+		pending = missing
 	}
 
 	posted := 0
 	for _, message := range pending {
-		id, err := s.Publisher.Post(ctx, req.ChannelID, message.content, message.embed)
+		id, err := s.Publisher.Post(ctx, req.ChannelID, message.content, message.embed, message.nonce(key))
 		if err != nil {
 			s.error(ctx, fmt.Sprintf("夕刊の投稿に失敗しました (%s)", err))
 			return posted, err
