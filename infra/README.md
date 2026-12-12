@@ -36,6 +36,20 @@ gcloud scheduler jobs run yukan-daily-summary-stg --location asia-northeast1 --p
 gcloud scheduler jobs pause yukan-daily-summary-stg --location asia-northeast1 --project yukan-discord-bot
 ```
 
+## 配信状態の確認と直し方
+
+```bash
+gcloud storage cat gs://yukan-discord-bot-editions/editions/prod/<YYYY-MM-DD>.json
+gcloud storage ls gs://yukan-discord-bot-editions/locks/prod/
+```
+
+| 起きたこと | 直し方 |
+| --- | --- |
+| `posting` のまま止まり、「どこまで投稿できたか分からない」と通知された | 夕刊チャンネルを見る。全部投稿されていれば、状態の `status` を `posted` に書き換えて上書きする。足りなければ、投稿済みの分をチャンネルから消し、状態のオブジェクトを消してから Job を手動実行する |
+| ロックが残っていて実行が何もしない | 20分待てば次の実行が奪う。急ぐときは、実行中の execution が無いことを確かめてからロックのオブジェクトを消す |
+
+状態を書き換えるときは、手元に保存して編集し、`gcloud storage cp` で上書きする。
+
 ## ロールバック
 
 アプリの不具合時は、Job のイメージを直前の SHA タグに戻す。イメージのタグは main のマージコミットの SHA (フル桁) なので、今のイメージを確かめてから、その1つ前にデプロイされたマージコミットを選ぶ:
