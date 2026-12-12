@@ -52,6 +52,7 @@ jobs:
       TFACTION_WORKING_DIR: ${{ matrix.target.working_directory }}
       TFACTION_JOB_TYPE: ${{ matrix.target.job_type }}
       TFACTION_SKIP_TERRAFORM: "${{ matrix.target.skip_terraform }}"
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
     permissions:
       id-token: write
       contents: read
