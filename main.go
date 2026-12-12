@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"github.com/bwmarrin/discordgo"
 
 	"yukan/internal/config"
@@ -18,8 +19,11 @@ import (
 	"yukan/internal/gemini"
 	"yukan/internal/logging"
 	"yukan/internal/notifier"
+	"yukan/internal/state"
 	"yukan/internal/summary"
 )
+
+const lockTTL = 20 * time.Minute
 
 func main() {
 	slog.SetDefault(slog.New(logging.NewHandler()))
@@ -55,7 +59,19 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	req, err := buildRequest(cfg, *targetFlag, botID, time.Now())
+	now := time.Now()
+	req, err := buildRequest(cfg, *targetFlag, botID, now, executionID(now))
+	if err != nil {
+		return err
+	}
+
+	storageClient, err := storage.NewClient(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to create Cloud Storage client: %w", err)
+	}
+	defer func() { _ = storageClient.Close() }()
+
+	store, err := state.NewGCS(storageClient, cfg.StateBucket, lockTTL)
 	if err != nil {
 		return err
 	}
@@ -89,6 +105,7 @@ func run(ctx context.Context, args []string) error {
 		},
 		Summarizer: geminiClient,
 		Publisher:  &discord.Publisher{Session: session},
+		Store:      store,
 		Notifier:   note,
 		Config: summary.Config{
 			MessageCharBudget: cfg.Summary.MessageCharBudget,
@@ -103,7 +120,14 @@ func run(ctx context.Context, args []string) error {
 	return nil
 }
 
-func buildRequest(cfg config.Config, targetName, botID string, now time.Time) (summary.Request, error) {
+func executionID(now time.Time) string {
+	if id := os.Getenv("CLOUD_RUN_EXECUTION"); id != "" {
+		return id
+	}
+	return fmt.Sprintf("local-%d", now.Unix())
+}
+
+func buildRequest(cfg config.Config, targetName, botID string, now time.Time, executionID string) (summary.Request, error) {
 	if targetName == "" {
 		targetName = cfg.DefaultTarget
 	}
@@ -111,11 +135,15 @@ func buildRequest(cfg config.Config, targetName, botID string, now time.Time) (s
 	if !ok {
 		return summary.Request{}, fmt.Errorf("unknown target %q", targetName)
 	}
-	return summary.Request{
+	req := summary.Request{
 		TargetName: targetName,
 		GuildID:    target.SourceGuildID,
 		ChannelID:  target.ChannelID,
 		BotID:      botID,
 		Edition:    summary.EditionAt(now, cfg.Summary.Lookback),
-	}, nil
+	}
+	if target.StatePerExecution {
+		req.RunID = executionID
+	}
+	return req, nil
 }
