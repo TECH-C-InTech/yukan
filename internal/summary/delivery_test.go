@@ -15,10 +15,22 @@ import (
 
 const testLockTTL = 20 * time.Minute
 
+const testBotID = "bot"
+
 var (
 	errCrashed = errors.New("process crashed")
 	errBoom    = errors.New("boom")
 )
+
+type channelMessage struct {
+	id       string
+	content  string
+	embed    *discordgo.MessageEmbed
+	nonce    string
+	authorID string
+	postedAt time.Time
+	inFlight bool
+}
 
 func twoHighlights() (string, error) {
 	return `[
@@ -33,7 +45,8 @@ type world struct {
 	t               *testing.T
 	now             time.Time
 	memory          *state.Memory
-	posts           []string
+	channel         []*channelMessage
+	historyErr      error
 	collectorCalls  int
 	summarizerCalls int
 	summarize       func() (string, error)
@@ -50,6 +63,21 @@ func newWorld(t *testing.T) *world {
 	}
 	w.memory = state.NewMemory(testLockTTL, func() time.Time { return w.now })
 	return w
+}
+
+func (w *world) posts() []string {
+	var texts []string
+	for _, message := range w.channel {
+		if message.authorID != testBotID {
+			continue
+		}
+		text := message.content
+		if message.embed != nil {
+			text = message.embed.Title
+		}
+		texts = append(texts, text)
+	}
+	return texts
 }
 
 func (w *world) openStore() *state.Store {
@@ -148,20 +176,53 @@ func (p *process) Summarize(_ context.Context, _ string) (string, error) {
 	return p.world.summarize()
 }
 
-func (p *process) Post(_ context.Context, _, content string, embed *discordgo.MessageEmbed) (string, error) {
+func (p *process) Post(_ context.Context, _, content string, embed *discordgo.MessageEmbed, nonce string) (string, error) {
 	if p.dead {
 		return "", errCrashed
 	}
-	if p.failPostAt != 0 && len(p.world.posts)+1 == p.failPostAt {
+	w := p.world
+	for _, message := range w.channel {
+		if message.authorID == testBotID && message.nonce == nonce {
+			message.inFlight = false
+			return message.id, nil
+		}
+	}
+	if p.failPostAt != 0 && len(w.channel)+1 == p.failPostAt {
 		return "", errBoom
 	}
-	text := content
-	if embed != nil {
-		text = embed.Title
+	message := &channelMessage{
+		id:       fmt.Sprintf("message-%d", len(w.channel)+1),
+		content:  content,
+		embed:    embed,
+		nonce:    nonce,
+		authorID: testBotID,
+		postedAt: w.now,
 	}
-	p.world.posts = append(p.world.posts, text)
-	p.did(fmt.Sprintf("post:%d", len(p.world.posts)))
-	return fmt.Sprintf("message-%d", len(p.world.posts)), nil
+	w.channel = append(w.channel, message)
+	p.did(fmt.Sprintf("post:%d", len(w.channel)))
+	return message.id, nil
+}
+
+func (p *process) PostedSince(_ context.Context, _, authorID string, since time.Time) ([]*discordgo.Message, error) {
+	if p.dead {
+		return nil, errCrashed
+	}
+	w := p.world
+	if w.historyErr != nil {
+		return nil, w.historyErr
+	}
+	var history []*discordgo.Message
+	for _, message := range slices.Backward(w.channel) {
+		if message.inFlight || message.authorID != authorID || message.postedAt.Before(since) {
+			continue
+		}
+		posted := &discordgo.Message{ID: message.id, Content: message.content, Author: &discordgo.User{ID: message.authorID}}
+		if message.embed != nil {
+			posted.Embeds = []*discordgo.MessageEmbed{message.embed}
+		}
+		history = append(history, posted)
+	}
+	return history, nil
 }
 
 func (p *process) run(req Request) (Result, error) {
@@ -174,12 +235,13 @@ func (p *process) run(req Request) (Result, error) {
 		Config:     Config{MessageCharBudget: 1800, MaxHighlights: 3, MaxAttempts: 1},
 		Oddity:     func() bool { return false },
 		Backoff:    func(int) time.Duration { return 0 },
+		Now:        func() time.Time { return p.world.now },
 	}
 	return service.Run(p.world.t.Context(), req)
 }
 
 var (
-	prodRequest = Request{Edition: testEdition, TargetName: "prod", GuildID: "g", ChannelID: "ch1"}
+	prodRequest = Request{Edition: testEdition, TargetName: "prod", GuildID: "g", ChannelID: "ch1", BotID: testBotID}
 	prodKey     = "prod/2026-12-12"
 )
 
@@ -193,8 +255,8 @@ func TestRunPostsOnceAndRecordsMessages(t *testing.T) {
 	if !result.Posted {
 		t.Error("result should be posted")
 	}
-	if !slices.Equal(w.posts, wantPosts) {
-		t.Errorf("posts = %q, want %q", w.posts, wantPosts)
+	if !slices.Equal(w.posts(), wantPosts) {
+		t.Errorf("posts = %q, want %q", w.posts(), wantPosts)
 	}
 
 	record := w.load(prodKey)
@@ -229,8 +291,8 @@ func TestRunSecondRunDoesNothing(t *testing.T) {
 	if result.Posted {
 		t.Error("second run should not report a post")
 	}
-	if !slices.Equal(w.posts, wantPosts) {
-		t.Errorf("posts = %q, want %q", w.posts, wantPosts)
+	if !slices.Equal(w.posts(), wantPosts) {
+		t.Errorf("posts = %q, want %q", w.posts(), wantPosts)
 	}
 	if w.collectorCalls != 1 || w.summarizerCalls != 1 {
 		t.Errorf("collector = %d, summarizer = %d, want 1 and 1", w.collectorCalls, w.summarizerCalls)
@@ -250,8 +312,8 @@ func TestRunDoesNothingWhileAnotherExecutionHoldsLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run error = %v", err)
 	}
-	if result.Posted || len(w.posts) != 0 || w.collectorCalls != 0 {
-		t.Errorf("posted = %v, posts = %q, collector = %d, want nothing done", result.Posted, w.posts, w.collectorCalls)
+	if result.Posted || len(w.posts()) != 0 || w.collectorCalls != 0 {
+		t.Errorf("posted = %v, posts = %q, collector = %d, want nothing done", result.Posted, w.posts(), w.collectorCalls)
 	}
 }
 
@@ -271,8 +333,8 @@ func TestRunResumesFromGeneratedWithoutSummarizing(t *testing.T) {
 	if _, err := w.newProcess().run(prodRequest); err != nil {
 		t.Fatalf("Run error = %v", err)
 	}
-	if want := []string{"saved header", "saved embed"}; !slices.Equal(w.posts, want) {
-		t.Errorf("posts = %q, want %q", w.posts, want)
+	if want := []string{"saved header", "saved embed"}; !slices.Equal(w.posts(), want) {
+		t.Errorf("posts = %q, want %q", w.posts(), want)
 	}
 	if w.collectorCalls != 0 || w.summarizerCalls != 0 {
 		t.Errorf("collector = %d, summarizer = %d, want 0 and 0", w.collectorCalls, w.summarizerCalls)
@@ -289,8 +351,8 @@ func TestRunKeepsStatePerRunID(t *testing.T) {
 			t.Fatalf("Run error = %v", err)
 		}
 	}
-	if len(w.posts) != 2*len(wantPosts) {
-		t.Errorf("posts = %q, want each execution to post", w.posts)
+	if len(w.posts()) != 2*len(wantPosts) {
+		t.Errorf("posts = %q, want each execution to post", w.posts())
 	}
 	if w.load(prodKey) != nil {
 		t.Error("state shared per edition should not be written")
@@ -309,7 +371,7 @@ func TestRunNoMessagesSavesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run error = %v", err)
 	}
-	if result.Posted || len(w.posts) != 0 {
+	if result.Posted || len(w.posts()) != 0 {
 		t.Error("nothing should be posted when there are no messages")
 	}
 	if len(p.notifier.errors) != 0 {
@@ -328,20 +390,20 @@ func TestRunNoHighlightsFailsAndCanBeRetried(t *testing.T) {
 	if _, err := p.run(prodRequest); !errors.Is(err, errNoHighlights) {
 		t.Fatalf("Run error = %v, want errNoHighlights", err)
 	}
-	if len(w.posts) != 0 || len(p.notifier.errors) == 0 {
-		t.Errorf("posts = %q, errors = %v", w.posts, p.notifier.errors)
+	if len(w.posts()) != 0 || len(p.notifier.errors) == 0 {
+		t.Errorf("posts = %q, errors = %v", w.posts(), p.notifier.errors)
 	}
 
 	w.summarize = twoHighlights
 	if _, err := w.newProcess().run(prodRequest); err != nil {
 		t.Fatalf("retry Run error = %v", err)
 	}
-	if !slices.Equal(w.posts, wantPosts) {
-		t.Errorf("posts = %q, want %q", w.posts, wantPosts)
+	if !slices.Equal(w.posts(), wantPosts) {
+		t.Errorf("posts = %q, want %q", w.posts(), wantPosts)
 	}
 }
 
-func TestRunPostFailureIsNotRepostedByNextRun(t *testing.T) {
+func TestRunPostFailureIsCompletedByNextRun(t *testing.T) {
 	w := newWorld(t)
 
 	failing := w.newProcess()
@@ -353,15 +415,14 @@ func TestRunPostFailureIsNotRepostedByNextRun(t *testing.T) {
 		t.Fatalf("record = %+v, want posting with 1 message", record)
 	}
 
-	next := w.newProcess()
-	if _, err := next.run(prodRequest); !errors.Is(err, errPostingIncomplete) {
-		t.Fatalf("next Run error = %v, want errPostingIncomplete", err)
+	if _, err := w.newProcess().run(prodRequest); err != nil {
+		t.Fatalf("next Run error = %v", err)
 	}
-	if want := wantPosts[:1]; !slices.Equal(w.posts, want) {
-		t.Errorf("posts = %q, want %q", w.posts, want)
+	if !slices.Equal(w.posts(), wantPosts) {
+		t.Errorf("posts = %q, want %q", w.posts(), wantPosts)
 	}
-	if len(next.notifier.errors) == 0 {
-		t.Error("operators should be notified")
+	if record := w.load(prodKey); record == nil || record.Status != state.StatusPosted {
+		t.Errorf("record = %+v, want posted", record)
 	}
 }
 
@@ -369,19 +430,16 @@ func TestRunCrashAtEachPoint(t *testing.T) {
 	tests := []struct {
 		name       string
 		crashAfter string
-		wantErr    error
-		wantPosts  []string
-		wantStatus state.Status
 	}{
-		{"ロックを取った直後", "lock", nil, wantPosts, state.StatusPosted},
-		{"要約を保存した直後", "save:generated", nil, wantPosts, state.StatusPosted},
-		{"posting を保存した直後", "save:posting:0", errPostingIncomplete, nil, state.StatusPosting},
-		{"見出しを投稿した直後", "post:1", errPostingIncomplete, wantPosts[:1], state.StatusPosting},
-		{"見出しの ID を記録した直後", "save:posting:1", errPostingIncomplete, wantPosts[:1], state.StatusPosting},
-		{"embed を1件投稿した直後", "post:2", errPostingIncomplete, wantPosts[:2], state.StatusPosting},
-		{"最後の embed を投稿した直後", "post:3", errPostingIncomplete, wantPosts, state.StatusPosting},
-		{"全部投稿して posted にする前", "save:posting:3", nil, wantPosts, state.StatusPosted},
-		{"posted を保存した直後", "save:posted", nil, wantPosts, state.StatusPosted},
+		{"ロックを取った直後", "lock"},
+		{"要約を保存した直後", "save:generated"},
+		{"posting を保存した直後", "save:posting:0"},
+		{"見出しを投稿した直後", "post:1"},
+		{"見出しの ID を記録した直後", "save:posting:1"},
+		{"embed を1件投稿した直後", "post:2"},
+		{"最後の embed を投稿した直後", "post:3"},
+		{"全部投稿して posted にする前", "save:posting:3"},
+		{"posted を保存した直後", "save:posted"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -393,33 +451,259 @@ func TestRunCrashAtEachPoint(t *testing.T) {
 			if !crashing.dead {
 				t.Fatalf("the run never reached %q", tt.crashAfter)
 			}
-			postsAtCrash := len(w.posts)
+			postsAtCrash := len(w.posts())
 
 			w.now = w.now.Add(testLockTTL - time.Second)
 			if _, err := w.newProcess().run(prodRequest); err != nil {
 				t.Fatalf("Run within lock TTL error = %v", err)
 			}
-			if len(w.posts) != postsAtCrash {
-				t.Fatalf("posts = %q, want nothing posted while the lock is held", w.posts)
+			if len(w.posts()) != postsAtCrash {
+				t.Fatalf("posts = %q, want nothing posted while the lock is held", w.posts())
 			}
 
 			w.now = w.now.Add(time.Minute)
 			for attempt := range 2 {
-				if _, err := w.newProcess().run(prodRequest); !errors.Is(err, tt.wantErr) {
-					t.Fatalf("rerun %d error = %v, want %v", attempt+1, err, tt.wantErr)
+				if _, err := w.newProcess().run(prodRequest); err != nil {
+					t.Fatalf("rerun %d error = %v", attempt+1, err)
 				}
 			}
 
-			if !slices.Equal(w.posts, tt.wantPosts) {
-				t.Errorf("posts = %q, want %q", w.posts, tt.wantPosts)
+			if !slices.Equal(w.posts(), wantPosts) {
+				t.Errorf("posts = %q, want %q", w.posts(), wantPosts)
 			}
 			if w.summarizerCalls > 1 {
 				t.Errorf("summarizer calls = %d, want at most 1", w.summarizerCalls)
 			}
-			if record := w.load(prodKey); record == nil || record.Status != tt.wantStatus {
-				t.Errorf("record = %+v, want status %s", record, tt.wantStatus)
+			if record := w.load(prodKey); record == nil || record.Status != state.StatusPosted || len(record.Messages) != len(wantPosts) {
+				t.Errorf("record = %+v, want posted with %d messages", record, len(wantPosts))
 			}
 		})
+	}
+}
+
+var (
+	firstEmbed  = &discordgo.MessageEmbed{Title: "first", Description: "d1"}
+	secondEmbed = &discordgo.MessageEmbed{Title: "second", Description: "d2"}
+)
+
+func (w *world) savePosting(messages ...state.Message) {
+	w.t.Helper()
+	record := state.Record{
+		Status:           state.StatusPosting,
+		Summary:          state.Summary{Content: wantPosts[0], Embeds: []*discordgo.MessageEmbed{firstEmbed, secondEmbed}},
+		Messages:         messages,
+		PostingStartedAt: w.now,
+	}
+	if _, err := w.openStore().Save(w.t.Context(), prodKey, record, 0); err != nil {
+		w.t.Fatalf("Save error = %v", err)
+	}
+}
+
+func (w *world) seed(authorID string, postedAt time.Time, content string, embed *discordgo.MessageEmbed) {
+	message := &channelMessage{
+		id:       fmt.Sprintf("message-%d", len(w.channel)+1),
+		content:  content,
+		embed:    embed,
+		authorID: authorID,
+		postedAt: postedAt,
+	}
+	w.channel = append(w.channel, message)
+}
+
+func TestRunReconcilesPostingWithChannelHistory(t *testing.T) {
+	tests := []struct {
+		name         string
+		setup        func(w *world)
+		wantNewPosts []string
+		wantMessages int
+	}{
+		{
+			name: "見出しだけ投稿済みなら embed だけ投稿する",
+			setup: func(w *world) {
+				w.savePosting()
+				w.seed(testBotID, w.now, wantPosts[0], nil)
+			},
+			wantNewPosts: []string{"first", "second"},
+			wantMessages: 3,
+		},
+		{
+			name: "全部投稿済みなら何も投稿しない",
+			setup: func(w *world) {
+				w.savePosting()
+				w.seed(testBotID, w.now, wantPosts[0], nil)
+				w.seed(testBotID, w.now, "", firstEmbed)
+				w.seed(testBotID, w.now, "", secondEmbed)
+			},
+			wantNewPosts: nil,
+			wantMessages: 3,
+		},
+		{
+			name:         "何も投稿されていなければ全部投稿する",
+			setup:        func(w *world) { w.savePosting() },
+			wantNewPosts: wantPosts,
+			wantMessages: 3,
+		},
+		{
+			name: "途中の embed だけ欠けていればそれだけ投稿する",
+			setup: func(w *world) {
+				w.savePosting()
+				w.seed(testBotID, w.now, wantPosts[0], nil)
+				w.seed(testBotID, w.now, "", secondEmbed)
+			},
+			wantNewPosts: []string{"first"},
+			wantMessages: 3,
+		},
+		{
+			name: "記録済みのメッセージが消されていても投稿し直さない",
+			setup: func(w *world) {
+				w.savePosting(state.Message{Kind: state.KindHeader, ID: "deleted-by-human"})
+			},
+			wantNewPosts: []string{"first", "second"},
+			wantMessages: 3,
+		},
+		{
+			name: "他の人の同じ内容や、投稿を始める前の Bot のメッセージは数えない",
+			setup: func(w *world) {
+				w.savePosting()
+				w.seed("someone-else", w.now, wantPosts[0], nil)
+				w.seed(testBotID, w.now.Add(-2*time.Hour), wantPosts[0], nil)
+				w.seed(testBotID, w.now.Add(-2*time.Hour), "", firstEmbed)
+			},
+			wantNewPosts: wantPosts,
+			wantMessages: 3,
+		},
+		{
+			name: "投稿開始時刻の記録が無いときは、夕刊の締めより前の Bot のメッセージを数えない",
+			setup: func(w *world) {
+				record := state.Record{
+					Status:  state.StatusPosting,
+					Summary: state.Summary{Content: wantPosts[0], Embeds: []*discordgo.MessageEmbed{firstEmbed, secondEmbed}},
+				}
+				if _, err := w.openStore().Save(w.t.Context(), prodKey, record, 0); err != nil {
+					w.t.Fatalf("Save error = %v", err)
+				}
+				w.seed(testBotID, testEdition.End.Add(-time.Minute), wantPosts[0], nil)
+				w.seed(testBotID, testEdition.End.Add(time.Second), "", firstEmbed)
+			},
+			wantNewPosts: []string{wantPosts[0], "second"},
+			wantMessages: 3,
+		},
+		{
+			name: "同じ内容の embed が2件あっても1件ずつ対応づける",
+			setup: func(w *world) {
+				record := state.Record{
+					Status:           state.StatusPosting,
+					Summary:          state.Summary{Embeds: []*discordgo.MessageEmbed{firstEmbed, firstEmbed}},
+					PostingStartedAt: w.now,
+				}
+				if _, err := w.openStore().Save(w.t.Context(), prodKey, record, 0); err != nil {
+					w.t.Fatalf("Save error = %v", err)
+				}
+				w.seed(testBotID, w.now, "", firstEmbed)
+			},
+			wantNewPosts: []string{"first"},
+			wantMessages: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t)
+			tt.setup(w)
+			before := len(w.posts())
+
+			p := w.newProcess()
+			if _, err := p.run(prodRequest); err != nil {
+				t.Fatalf("Run error = %v", err)
+			}
+
+			if got := w.posts()[before:]; !slices.Equal(got, tt.wantNewPosts) {
+				t.Errorf("new posts = %q, want %q", got, tt.wantNewPosts)
+			}
+			record := w.load(prodKey)
+			if record == nil || record.Status != state.StatusPosted || len(record.Messages) != tt.wantMessages {
+				t.Fatalf("record = %+v, want posted with %d messages", record, tt.wantMessages)
+			}
+			ids := make(map[string]bool)
+			for _, message := range record.Messages {
+				if ids[message.ID] {
+					t.Errorf("message id %s is recorded twice: %+v", message.ID, record.Messages)
+				}
+				ids[message.ID] = true
+			}
+			if w.collectorCalls != 0 || w.summarizerCalls != 0 {
+				t.Errorf("collector = %d, summarizer = %d, want 0 and 0", w.collectorCalls, w.summarizerCalls)
+			}
+			if len(p.notifier.errors) != 0 {
+				t.Errorf("unexpected error notifications: %v", p.notifier.errors)
+			}
+		})
+	}
+}
+
+func TestRunDoesNotPostWhenHistoryFails(t *testing.T) {
+	w := newWorld(t)
+	w.savePosting()
+	w.historyErr = errBoom
+
+	p := w.newProcess()
+	if _, err := p.run(prodRequest); !errors.Is(err, errBoom) {
+		t.Fatalf("Run error = %v, want errBoom", err)
+	}
+	if len(w.posts()) != 0 {
+		t.Errorf("posts = %q, want nothing posted", w.posts())
+	}
+	if len(p.notifier.errors) == 0 {
+		t.Error("operators should be notified")
+	}
+	if record := w.load(prodKey); record == nil || record.Status != state.StatusPosting {
+		t.Errorf("record = %+v, want posting", record)
+	}
+}
+
+func TestRunResendOfMessageMissingFromHistoryIsDeduplicatedByNonce(t *testing.T) {
+	w := newWorld(t)
+
+	crashing := w.newProcess()
+	crashing.crashAfter = "post:1"
+	_, _ = crashing.run(prodRequest)
+	if !crashing.dead {
+		t.Fatal("the run never posted the header")
+	}
+	w.channel[0].inFlight = true
+
+	w.now = w.now.Add(testLockTTL + time.Minute)
+	if _, err := w.newProcess().run(prodRequest); err != nil {
+		t.Fatalf("rerun error = %v", err)
+	}
+	if !slices.Equal(w.posts(), wantPosts) {
+		t.Errorf("posts = %q, want %q", w.posts(), wantPosts)
+	}
+	if record := w.load(prodKey); record == nil || record.Messages[0].ID != w.channel[0].id {
+		t.Errorf("record = %+v, want the header recorded with the original message id", record)
+	}
+}
+
+func TestMessageNonce(t *testing.T) {
+	header := outgoingMessage{kind: state.KindHeader}
+	embed := outgoingMessage{kind: state.KindEmbed, index: 1}
+
+	nonces := map[string]bool{
+		header.nonce("prod/2026-12-12"):          true,
+		embed.nonce("prod/2026-12-12"):           true,
+		header.nonce("prod/2026-12-13"):          true,
+		header.nonce("dev/2026-12-12/execution"): true,
+	}
+	if len(nonces) != 4 {
+		t.Errorf("nonces should differ per key and message: %v", nonces)
+	}
+	for nonce := range nonces {
+		if len(nonce) != 25 {
+			t.Errorf("nonce %q has %d characters, want 25", nonce, len(nonce))
+		}
+	}
+	again := outgoingMessage{kind: state.KindHeader}
+	if !nonces[again.nonce("prod/2026-12-12")] {
+		t.Error("nonce should be stable for the same key and message")
 	}
 }
 
@@ -459,8 +743,8 @@ func TestRunDoesNotPostWhenStoreFails(t *testing.T) {
 			if _, err := p.run(prodRequest); !errors.Is(err, errBoom) {
 				t.Fatalf("Run error = %v, want errBoom", err)
 			}
-			if len(w.posts) != 0 {
-				t.Errorf("posts = %q, want nothing posted", w.posts)
+			if len(w.posts()) != 0 {
+				t.Errorf("posts = %q, want nothing posted", w.posts())
 			}
 			if len(p.notifier.errors) == 0 {
 				t.Error("operators should be notified")

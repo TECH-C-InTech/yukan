@@ -32,6 +32,8 @@ type Service struct {
 
 	// Backoff はリトライ間隔を決める。nil なら指数バックオフ (テストでゼロを注入する)
 	Backoff func(attempt int) time.Duration
+
+	Now func() time.Time
 }
 
 // Generate produces a summary result for the target guild.

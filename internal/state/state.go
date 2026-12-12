@@ -45,10 +45,11 @@ type Message struct {
 
 // Record は1つの夕刊の配信状態を表す。
 type Record struct {
-	Status    Status    `json:"status"`
-	Summary   Summary   `json:"summary"`
-	Messages  []Message `json:"messages"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Status           Status    `json:"status"`
+	Summary          Summary   `json:"summary"`
+	Messages         []Message `json:"messages"`
+	PostingStartedAt time.Time `json:"posting_started_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 var (
