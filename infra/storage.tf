@@ -42,11 +42,3 @@ resource "google_storage_bucket_iam_policy" "editions" {
   bucket      = google_storage_bucket.editions.name
   policy_data = data.google_iam_policy.editions.policy_data
 }
-
-removed {
-  from = google_storage_bucket_iam_member.run_editions
-
-  lifecycle {
-    destroy = false
-  }
-}

@@ -1,10 +1,11 @@
 variable "summary_targets" {
   description = "YUKAN_SUMMARY_TARGETS に渡す投稿先定義"
   type = map(object({
-    guild_id        = string
-    source_guild_id = string
-    channel_id      = string
-    log_channel_id  = string
+    guild_id            = string
+    source_guild_id     = string
+    channel_id          = string
+    log_channel_id      = string
+    state_per_execution = optional(bool, false)
   }))
   default = {
     prod = {
@@ -14,10 +15,11 @@ variable "summary_targets" {
       log_channel_id  = "1430142792314650764"
     }
     dev = {
-      guild_id        = "1239827951667908668"
-      source_guild_id = "1239827951667908668"
-      channel_id      = "1578637997547458652"
-      log_channel_id  = "1578796847080677507"
+      guild_id            = "1239827951667908668"
+      source_guild_id     = "1239827951667908668"
+      channel_id          = "1578637997547458652"
+      log_channel_id      = "1578796847080677507"
+      state_per_execution = true
     }
   }
 }
