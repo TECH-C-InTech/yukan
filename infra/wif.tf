@@ -90,6 +90,7 @@ resource "google_project_iam_member" "tfaction_apply_roles" {
     "roles/run.admin",
     "roles/artifactregistry.admin",
     "roles/iam.serviceAccountAdmin",
+    "roles/storage.admin",
   ])
 
   project = var.project_id
