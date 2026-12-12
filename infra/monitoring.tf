@@ -23,6 +23,7 @@ resource "google_monitoring_notification_channel" "admin_email" {
 resource "google_monitoring_alert_policy" "job_failed" {
   display_name = "yukan: 本番 Job の実行が失敗した"
   combiner     = "OR"
+  severity     = "ERROR"
 
   conditions {
     display_name = "discord-yukan に失敗した実行がある"
@@ -59,6 +60,7 @@ resource "google_monitoring_alert_policy" "job_failed" {
 resource "google_monitoring_alert_policy" "scheduler_failed" {
   display_name = "yukan: Scheduler が Job を起動できなかった"
   combiner     = "OR"
+  severity     = "ERROR"
 
   conditions {
     display_name = "Cloud Scheduler のエラーログ"
