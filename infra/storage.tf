@@ -21,8 +21,32 @@ resource "google_storage_bucket" "editions" {
   depends_on = [google_project_service.apis]
 }
 
-resource "google_storage_bucket_iam_member" "run_editions" {
-  bucket = google_storage_bucket.editions.name
-  role   = "roles/storage.objectUser"
-  member = google_service_account.run.member
+data "google_iam_policy" "editions" {
+  binding {
+    role    = "roles/storage.objectUser"
+    members = [google_service_account.run.member]
+  }
+
+  binding {
+    role    = "roles/storage.legacyBucketOwner"
+    members = ["projectOwner:${var.project_id}"]
+  }
+
+  binding {
+    role    = "roles/storage.legacyObjectOwner"
+    members = ["projectOwner:${var.project_id}"]
+  }
+}
+
+resource "google_storage_bucket_iam_policy" "editions" {
+  bucket      = google_storage_bucket.editions.name
+  policy_data = data.google_iam_policy.editions.policy_data
+}
+
+removed {
+  from = google_storage_bucket_iam_member.run_editions
+
+  lifecycle {
+    destroy = false
+  }
 }
