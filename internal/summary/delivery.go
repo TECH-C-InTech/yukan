@@ -26,7 +26,6 @@ const (
 	nonceLength     = 25
 	lateAfter       = 10 * time.Minute
 	deadlineAfter   = 4 * time.Hour
-	lateNote        = "※ 通常より遅れて配信しました"
 )
 
 // Publisher は夕刊のメッセージの投稿と、投稿済みメッセージの取得を抽象化する。
@@ -312,14 +311,6 @@ func (s *Service) deliver(ctx context.Context, d *delivery) (int, error) {
 
 	posted := 0
 	for _, message := range pending {
-		if message.kind == state.KindHeader && req.isLate(s.now()) && !strings.Contains(record.Summary.Content, lateNote) {
-			record.Summary.Content += "\n" + lateNote
-			if err := d.save(ctx); err != nil {
-				return posted, err
-			}
-			message.content = record.Summary.Content
-		}
-
 		id, err := s.Publisher.Post(ctx, req.ChannelID, message.content, message.embed, message.nonce(d.key))
 		if err != nil {
 			s.error(ctx, fmt.Sprintf("夕刊の投稿に失敗しました (%s)", err))
