@@ -40,7 +40,12 @@ func (p *Publisher) Post(ctx context.Context, channelID, content string, embed *
 	}
 
 	endpoint := discordgo.EndpointChannelMessages(channelID)
-	body, err := p.Session.RequestWithBucketID(http.MethodPost, endpoint, payload, endpoint, discordgo.WithContext(ctx))
+	var body []byte
+	err := retry(ctx, postAttempts, postBackoff, func() error {
+		var err error
+		body, err = p.Session.RequestWithBucketID(http.MethodPost, endpoint, payload, endpoint, discordgo.WithContext(ctx), discordgo.WithRestRetries(0))
+		return err
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to post message: %w", err)
 	}
@@ -63,21 +68,23 @@ func (p *Publisher) PostedSince(ctx context.Context, channelID, authorID string,
 	after := snowflakeAt(since)
 	var posted []*discordgo.Message
 	for range maxHistoryPages {
-		page, err := p.Session.ChannelMessages(channelID, historyPageSize, "", strconv.FormatUint(after, 10), "", discordgo.WithContext(ctx))
+		page, err := fetchMessages(ctx, p.Session, channelID, historyPageSize, "", strconv.FormatUint(after, 10))
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch channel history: %w", err)
 		}
-		for _, message := range page {
-			id, err := strconv.ParseUint(message.ID, 10, 64)
+		for _, rawID := range page.ids {
+			id, err := strconv.ParseUint(rawID, 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("unexpected message id %q: %w", message.ID, err)
+				return nil, fmt.Errorf("unexpected message id %q: %w", rawID, err)
 			}
 			after = max(after, id)
+		}
+		for _, message := range page.messages {
 			if message.Author != nil && message.Author.ID == authorID {
 				posted = append(posted, message)
 			}
 		}
-		if len(page) < historyPageSize {
+		if len(page.ids) < historyPageSize {
 			return posted, nil
 		}
 	}

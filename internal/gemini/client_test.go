@@ -1,6 +1,9 @@
 package gemini
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -110,6 +113,32 @@ func TestSummarizeValidation(t *testing.T) {
 	unconfigured := &Client{}
 	if _, err := unconfigured.Summarize(t.Context(), "prompt"); err == nil {
 		t.Error("unconfigured client should fail")
+	}
+}
+
+func TestClassify(t *testing.T) {
+	tests := []struct {
+		name          string
+		err           error
+		wantPermanent bool
+	}{
+		{"400 はやり直しても直らない", genai.APIError{Code: 400}, true},
+		{"401 はやり直しても直らない", genai.APIError{Code: 401}, true},
+		{"403 はやり直しても直らない", genai.APIError{Code: 403}, true},
+		{"404 はやり直しても直らない", genai.APIError{Code: 404}, true},
+		{"429 はやり直す", genai.APIError{Code: 429}, false},
+		{"500 はやり直す", genai.APIError{Code: 500}, false},
+		{"503 はやり直す", genai.APIError{Code: 503}, false},
+		{"タイムアウトはやり直す", context.DeadlineExceeded, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var permanent interface{ Permanent() bool }
+			got := errors.As(fmt.Errorf("wrapped: %w", classify(tt.err)), &permanent) && permanent.Permanent()
+			if got != tt.wantPermanent {
+				t.Errorf("permanent = %v, want %v", got, tt.wantPermanent)
+			}
+		})
 	}
 }
 
