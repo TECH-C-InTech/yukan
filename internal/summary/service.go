@@ -3,6 +3,7 @@ package summary
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -80,6 +81,7 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 		} else {
 			maxAttempts := s.Config.MaxAttempts
 			var lastRawResponse string
+			attempted := 0
 			for attempt := 1; attempt <= maxAttempts && summaryCtx.Err() == nil; attempt++ {
 				if attempt > 1 {
 					backoff := s.Backoff
@@ -96,8 +98,13 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 				geminiStart := time.Now()
 				raw, err := s.Summarizer.Summarize(summaryCtx, prompt)
 				s.info(ctx, fmt.Sprintf("Gemini呼び出し終了 (%d/%d, 所要%s)", attempt, maxAttempts, formatDuration(time.Since(geminiStart))))
+				attempted = attempt
 				if err != nil {
 					lastRawResponse = err.Error()
+					if isPermanent(err) {
+						s.error(ctx, fmt.Sprintf("Geminiハイライト生成が失敗しました。やり直しても直らないエラーのため再試行しません (%d/%d)\n%s", attempt, maxAttempts, lastRawResponse))
+						break
+					}
 					s.error(ctx, fmt.Sprintf("Geminiハイライト生成が失敗しました (%d/%d)\n%s", attempt, maxAttempts, lastRawResponse))
 					continue
 				}
@@ -113,7 +120,7 @@ func (s *Service) Generate(ctx context.Context, req Request) (Result, error) {
 				break
 			}
 			if len(highlights) == 0 {
-				message := fmt.Sprintf("Geminiハイライト生成が%d回失敗しました", maxAttempts)
+				message := fmt.Sprintf("Geminiハイライト生成が%d回失敗しました", attempted)
 				if raw := strings.TrimSpace(lastRawResponse); raw != "" {
 					message = fmt.Sprintf("%s\n%s", message, raw)
 				}
@@ -161,6 +168,11 @@ func (s *Service) info(ctx context.Context, message string) {
 			s.Notifier.Info(ctx, "👁️👁️")
 		}
 	}
+}
+
+func isPermanent(err error) bool {
+	var permanent interface{ Permanent() bool }
+	return errors.As(err, &permanent) && permanent.Permanent()
 }
 
 // retryBackoff は 2 回目以降のリトライ間隔 (指数バックオフ + ジッター) を返す。
