@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -40,7 +39,7 @@ func ParseHighlights(raw string) ([]Highlight, error) {
 	return filtered, nil
 }
 
-func composeFinalMessage(highlights []Highlight, fallback string, budget int) string {
+func composeFinalMessage(highlights []Highlight, fallback string, budget int, edition Edition) string {
 	fallback = strings.TrimSpace(fallback)
 	if len(highlights) == 0 {
 		if fallback == "" {
@@ -48,7 +47,7 @@ func composeFinalMessage(highlights []Highlight, fallback string, budget int) st
 		}
 		return truncateRunes(fallback, budget)
 	}
-	date := time.Now().Format("2006年1月2日")
+	date := edition.End.In(jst).Format("2006年1月2日")
 	header := fmt.Sprintf("[**夕刊**] %s", date)
 	return truncateRunes(header, budget)
 }

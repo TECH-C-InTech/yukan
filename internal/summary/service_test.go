@@ -11,13 +11,15 @@ import (
 )
 
 type fakeCollector struct {
-	result CollectorResult
-	err    error
-	calls  int
+	result  CollectorResult
+	err     error
+	calls   int
+	edition Edition
 }
 
-func (f *fakeCollector) Collect(_ context.Context, _, _ string) (CollectorResult, error) {
+func (f *fakeCollector) Collect(_ context.Context, _, _ string, edition Edition) (CollectorResult, error) {
 	f.calls++
+	f.edition = edition
 	return f.result, f.err
 }
 
@@ -42,6 +44,8 @@ type fakeNotifier struct {
 
 func (f *fakeNotifier) Info(_ context.Context, msg string)  { f.infos = append(f.infos, msg) }
 func (f *fakeNotifier) Error(_ context.Context, msg string) { f.errors = append(f.errors, msg) }
+
+var testEdition = EditionAt(time.Date(2026, 12, 12, 19, 0, 30, 0, jst), 24*time.Hour)
 
 var testDigests = []ChannelDigest{{
 	Name: "general",
@@ -72,7 +76,7 @@ func TestGenerateSuccess(t *testing.T) {
 	summarizer := &fakeSummarizer{responses: []func() (string, error){okHighlights}}
 	note := &fakeNotifier{}
 
-	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{TargetName: "dev", GuildID: "g"})
+	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{Edition: testEdition, TargetName: "dev", GuildID: "g"})
 	if err != nil {
 		t.Fatalf("Generate error = %v", err)
 	}
@@ -101,7 +105,7 @@ func TestGenerateRetriesOnErrorThenSucceeds(t *testing.T) {
 	}}
 	note := &fakeNotifier{}
 
-	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{GuildID: "g"})
+	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"})
 	if err != nil {
 		t.Fatalf("Generate error = %v", err)
 	}
@@ -120,7 +124,7 @@ func TestGenerateRetriesOnEmptyHighlights(t *testing.T) {
 	}}
 	note := &fakeNotifier{}
 
-	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{GuildID: "g"})
+	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"})
 	if err != nil {
 		t.Fatalf("Generate error = %v", err)
 	}
@@ -139,7 +143,7 @@ func TestGenerateExhaustsRetriesAndReportsRaw(t *testing.T) {
 	}}
 	note := &fakeNotifier{}
 
-	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{GuildID: "g"})
+	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"})
 	if err != nil {
 		t.Fatalf("Generate error = %v", err)
 	}
@@ -164,7 +168,7 @@ func TestGenerateCollectorError(t *testing.T) {
 	collector := &fakeCollector{err: errors.New("discord down")}
 	note := &fakeNotifier{}
 
-	_, err := newTestService(collector, &fakeSummarizer{}, note).Generate(t.Context(), Request{GuildID: "g"})
+	_, err := newTestService(collector, &fakeSummarizer{}, note).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"})
 	if err == nil {
 		t.Fatal("Generate should propagate collector error")
 	}
@@ -180,11 +184,34 @@ func TestGenerateRequiresGuildID(t *testing.T) {
 	}
 }
 
+func TestGenerateRequiresEdition(t *testing.T) {
+	svc := newTestService(&fakeCollector{}, &fakeSummarizer{}, &fakeNotifier{})
+	if _, err := svc.Generate(t.Context(), Request{GuildID: "g"}); err == nil {
+		t.Error("Generate should fail without edition")
+	}
+}
+
+func TestGenerateCollectsEditionWindow(t *testing.T) {
+	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1}}
+	summarizer := &fakeSummarizer{responses: []func() (string, error){okHighlights}}
+
+	result, err := newTestService(collector, summarizer, &fakeNotifier{}).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"})
+	if err != nil {
+		t.Fatalf("Generate error = %v", err)
+	}
+	if collector.edition != testEdition {
+		t.Errorf("collector edition = %+v, want %+v", collector.edition, testEdition)
+	}
+	if want := "[**夕刊**] 2026年12月12日"; result.Content != want {
+		t.Errorf("content = %q, want %q", result.Content, want)
+	}
+}
+
 func TestGenerateNoMessages(t *testing.T) {
 	collector := &fakeCollector{result: CollectorResult{FallbackText: "誰も喋らなかった"}}
 	note := &fakeNotifier{}
 
-	result, err := newTestService(collector, &fakeSummarizer{}, note).Generate(t.Context(), Request{GuildID: "g"})
+	result, err := newTestService(collector, &fakeSummarizer{}, note).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"})
 	if err != nil {
 		t.Fatalf("Generate error = %v", err)
 	}
@@ -201,7 +228,7 @@ func TestGenerateReportsSkippedChannels(t *testing.T) {
 	summarizer := &fakeSummarizer{responses: []func() (string, error){okHighlights}}
 	note := &fakeNotifier{}
 
-	if _, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{GuildID: "g"}); err != nil {
+	if _, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"}); err != nil {
 		t.Fatalf("Generate error = %v", err)
 	}
 	found := false
@@ -239,7 +266,7 @@ func TestRunPublishes(t *testing.T) {
 	svc := newTestService(collector, summarizer, &fakeNotifier{})
 	svc.Publisher = pub
 
-	result, err := svc.Run(t.Context(), Request{GuildID: "g", ChannelID: "ch1", TargetName: "dev"})
+	result, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1", TargetName: "dev"})
 	if err != nil {
 		t.Fatalf("Run error = %v", err)
 	}
@@ -258,7 +285,7 @@ func TestRunSkipsWhenNoMessages(t *testing.T) {
 	svc := newTestService(collector, &fakeSummarizer{}, note)
 	svc.Publisher = pub
 
-	result, err := svc.Run(t.Context(), Request{GuildID: "g", ChannelID: "ch1"})
+	result, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1"})
 	if err != nil {
 		t.Fatalf("Run error = %v", err)
 	}
@@ -280,7 +307,7 @@ func TestRunFailsWhenNoHighlights(t *testing.T) {
 	svc := newTestService(collector, summarizer, note)
 	svc.Publisher = pub
 
-	result, err := svc.Run(t.Context(), Request{GuildID: "g", ChannelID: "ch1"})
+	result, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1"})
 	if !errors.Is(err, errNoHighlights) {
 		t.Fatalf("Run error = %v, want errNoHighlights", err)
 	}
@@ -298,7 +325,7 @@ func TestRunPublishFailure(t *testing.T) {
 	svc := newTestService(collector, summarizer, &fakeNotifier{})
 	svc.Publisher = &fakePublisher{err: errors.New("discord down")}
 
-	if _, err := svc.Run(t.Context(), Request{GuildID: "g", ChannelID: "ch1"}); err == nil {
+	if _, err := svc.Run(t.Context(), Request{Edition: testEdition, GuildID: "g", ChannelID: "ch1"}); err == nil {
 		t.Error("Run should propagate publish error")
 	}
 }
@@ -310,7 +337,7 @@ func TestOddityPostsEye(t *testing.T) {
 	svc := newTestService(collector, summarizer, note)
 	svc.Oddity = func() bool { return true }
 
-	if _, err := svc.Generate(t.Context(), Request{GuildID: "g"}); err != nil {
+	if _, err := svc.Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"}); err != nil {
 		t.Fatalf("Generate error = %v", err)
 	}
 	eyes := 0

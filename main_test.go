@@ -2,12 +2,16 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"yukan/internal/config"
 )
 
+var testNow = time.Date(2026, 12, 12, 10, 0, 5, 0, time.UTC)
+
 func testConfig() config.Config {
 	return config.Config{
+		Summary:       config.SummaryConfig{Lookback: 24 * time.Hour},
 		DefaultTarget: "prod",
 		Targets: map[string]config.Target{
 			"prod": {GuildID: "g", SourceGuildID: "g", ChannelID: "c-prod"},
@@ -17,7 +21,7 @@ func testConfig() config.Config {
 }
 
 func TestBuildRequestUsesDefaultTarget(t *testing.T) {
-	req, err := buildRequest(testConfig(), "", "bot")
+	req, err := buildRequest(testConfig(), "", "bot", testNow)
 	if err != nil {
 		t.Fatalf("buildRequest error = %v", err)
 	}
@@ -27,7 +31,7 @@ func TestBuildRequestUsesDefaultTarget(t *testing.T) {
 }
 
 func TestBuildRequestUsesSourceGuild(t *testing.T) {
-	req, err := buildRequest(testConfig(), "dev", "bot")
+	req, err := buildRequest(testConfig(), "dev", "bot", testNow)
 	if err != nil {
 		t.Fatalf("buildRequest error = %v", err)
 	}
@@ -36,8 +40,21 @@ func TestBuildRequestUsesSourceGuild(t *testing.T) {
 	}
 }
 
+func TestBuildRequestSetsEdition(t *testing.T) {
+	req, err := buildRequest(testConfig(), "", "bot", testNow)
+	if err != nil {
+		t.Fatalf("buildRequest error = %v", err)
+	}
+	if got := req.Edition.Date(); got != "2026-12-12" {
+		t.Errorf("edition date = %s, want 2026-12-12", got)
+	}
+	if got := req.Edition.End.Sub(req.Edition.Start); got != 24*time.Hour {
+		t.Errorf("edition length = %s, want 24h", got)
+	}
+}
+
 func TestBuildRequestUnknownTarget(t *testing.T) {
-	if _, err := buildRequest(testConfig(), "nope", "bot"); err == nil {
+	if _, err := buildRequest(testConfig(), "nope", "bot", testNow); err == nil {
 		t.Error("unknown target should fail")
 	}
 }
