@@ -1,12 +1,14 @@
 package summary
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -190,6 +192,9 @@ func (s *Service) reconcile(ctx context.Context, req Request, record *state.Reco
 	if err != nil {
 		return nil, err
 	}
+	slices.SortFunc(history, func(a, b *discordgo.Message) int {
+		return cmp.Or(cmp.Compare(len(a.ID), len(b.ID)), cmp.Compare(a.ID, b.ID))
+	})
 
 	taken := make(map[string]bool, len(record.Messages))
 	for _, message := range record.Messages {

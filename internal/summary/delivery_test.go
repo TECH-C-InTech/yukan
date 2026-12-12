@@ -516,6 +516,7 @@ func TestRunReconcilesPostingWithChannelHistory(t *testing.T) {
 		setup        func(w *world)
 		wantNewPosts []string
 		wantMessages int
+		wantHeaderID string
 	}{
 		{
 			name: "見出しだけ投稿済みなら embed だけ投稿する",
@@ -589,6 +590,19 @@ func TestRunReconcilesPostingWithChannelHistory(t *testing.T) {
 			wantMessages: 3,
 		},
 		{
+			name: "同じ見出しが複数あれば、投稿開始に近い古い方を記録する",
+			setup: func(w *world) {
+				w.savePosting()
+				w.seed(testBotID, w.now, wantPosts[0], nil)
+				w.seed(testBotID, w.now.Add(time.Minute), wantPosts[0], nil)
+				w.seed(testBotID, w.now, "", firstEmbed)
+				w.seed(testBotID, w.now, "", secondEmbed)
+			},
+			wantNewPosts: nil,
+			wantMessages: 3,
+			wantHeaderID: "message-1",
+		},
+		{
 			name: "同じ内容の embed が2件あっても1件ずつ対応づける",
 			setup: func(w *world) {
 				record := state.Record{
@@ -622,6 +636,9 @@ func TestRunReconcilesPostingWithChannelHistory(t *testing.T) {
 			record := w.load(prodKey)
 			if record == nil || record.Status != state.StatusPosted || len(record.Messages) != tt.wantMessages {
 				t.Fatalf("record = %+v, want posted with %d messages", record, tt.wantMessages)
+			}
+			if tt.wantHeaderID != "" && record.Messages[0].ID != tt.wantHeaderID {
+				t.Errorf("header id = %s, want %s", record.Messages[0].ID, tt.wantHeaderID)
 			}
 			ids := make(map[string]bool)
 			for _, message := range record.Messages {
