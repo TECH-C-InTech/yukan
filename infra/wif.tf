@@ -79,6 +79,17 @@ resource "google_project_iam_member" "tfaction_plan_viewer" {
   member  = google_service_account.tfaction_plan.member
 }
 
+resource "google_project_iam_member" "tfaction_plan_storage" {
+  for_each = toset([
+    "roles/storage.bucketViewer",
+    "roles/iam.securityReviewer",
+  ])
+
+  project = var.project_id
+  role    = each.value
+  member  = google_service_account.tfaction_plan.member
+}
+
 # apply SA: リソース書き込み + IAM バインディング管理
 resource "google_project_iam_member" "tfaction_apply_roles" {
   for_each = toset([
