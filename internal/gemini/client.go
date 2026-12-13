@@ -3,8 +3,10 @@ package gemini
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -12,10 +14,25 @@ import (
 )
 
 const (
-	defaultModel = "gemini-2.5-flash"
-	// 1回の生成呼び出しの上限。ハングした接続でリトライ機会を失わないための保険
-	requestTimeout = 2 * time.Minute
+	defaultModel   = "gemini-2.5-flash"
+	requestTimeout = 60 * time.Second
 )
+
+type permanentError struct {
+	err error
+}
+
+func (e *permanentError) Error() string   { return e.err.Error() }
+func (e *permanentError) Unwrap() error   { return e.err }
+func (e *permanentError) Permanent() bool { return true }
+
+func classify(err error) error {
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) && apiErr.Code >= http.StatusBadRequest && apiErr.Code < http.StatusInternalServerError && apiErr.Code != http.StatusTooManyRequests {
+		return &permanentError{err: err}
+	}
+	return err
+}
 
 // Client wraps the official Gemini Go SDK.
 type Client struct {
@@ -83,7 +100,7 @@ func (c *Client) Summarize(ctx context.Context, prompt string) (string, error) {
 	resp, err := c.client.Models.GenerateContent(ctx, c.model, genai.Text(trimmedPrompt), config)
 	if err != nil {
 		slog.ErrorContext(ctx, "gemini generateContent failed", "model", c.model, "error", err)
-		return "", fmt.Errorf("failed to call gemini generateContent: %w", err)
+		return "", fmt.Errorf("failed to call gemini generateContent: %w", classify(err))
 	}
 
 	raw, err := extractResponsePayload(resp)

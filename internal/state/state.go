@@ -17,8 +17,9 @@ import (
 // Status は夕刊の配信がどこまで進んだかを表す。
 type Status string
 
-// 配信の進み具合。generated → posting → posted の順に進む。
+// 配信の進み具合。pending → generated → posting → posted の順に進む。
 const (
+	StatusPending   Status = "pending"
 	StatusGenerated Status = "generated"
 	StatusPosting   Status = "posting"
 	StatusPosted    Status = "posted"
@@ -45,11 +46,13 @@ type Message struct {
 
 // Record は1つの夕刊の配信状態を表す。
 type Record struct {
-	Status           Status    `json:"status"`
-	Summary          Summary   `json:"summary"`
-	Messages         []Message `json:"messages"`
-	PostingStartedAt time.Time `json:"posting_started_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	Status            Status    `json:"status"`
+	Summary           Summary   `json:"summary"`
+	Messages          []Message `json:"messages"`
+	PostingStartedAt  time.Time `json:"posting_started_at,omitzero"`
+	DelayNotifiedAt   time.Time `json:"delay_notified_at,omitzero"`
+	AbandonNotifiedAt time.Time `json:"abandon_notified_at,omitzero"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 var (

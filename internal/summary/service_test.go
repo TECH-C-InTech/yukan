@@ -3,6 +3,7 @@ package summary
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -159,6 +160,39 @@ func TestGenerateExhaustsRetriesAndReportsRaw(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("raw response should be surfaced to operators: %v", note.errors)
+	}
+}
+
+type permanentFailure struct{}
+
+func (permanentFailure) Error() string   { return "API key not valid" }
+func (permanentFailure) Permanent() bool { return true }
+
+func TestGenerateDoesNotRetryPermanentError(t *testing.T) {
+	collector := &fakeCollector{result: CollectorResult{Digests: testDigests, TotalMessages: 1}}
+	summarizer := &fakeSummarizer{responses: []func() (string, error){
+		func() (string, error) { return "", fmt.Errorf("failed to call gemini: %w", permanentFailure{}) },
+	}}
+	note := &fakeNotifier{}
+
+	result, err := newTestService(collector, summarizer, note).Generate(t.Context(), Request{Edition: testEdition, GuildID: "g"})
+	if err != nil {
+		t.Fatalf("Generate error = %v", err)
+	}
+	if summarizer.calls != 1 {
+		t.Errorf("summarizer calls = %d, want 1", summarizer.calls)
+	}
+	if result.Publishable {
+		t.Error("should not be publishable")
+	}
+	found := false
+	for _, msg := range note.errors {
+		if strings.Contains(msg, "1回失敗しました") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the number of attempts should be reported: %v", note.errors)
 	}
 }
 

@@ -7,6 +7,8 @@ resource "google_project_service" "apis" {
     "iamcredentials.googleapis.com",
     "iam.googleapis.com",
     "storage.googleapis.com",
+    "monitoring.googleapis.com",
+    "logging.googleapis.com",
   ])
 
   service            = each.value

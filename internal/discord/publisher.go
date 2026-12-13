@@ -40,7 +40,12 @@ func (p *Publisher) Post(ctx context.Context, channelID, content string, embed *
 	}
 
 	endpoint := discordgo.EndpointChannelMessages(channelID)
-	body, err := p.Session.RequestWithBucketID(http.MethodPost, endpoint, payload, endpoint, discordgo.WithContext(ctx))
+	var body []byte
+	err := retry(ctx, postAttempts, postBackoff, func() error {
+		var err error
+		body, err = p.Session.RequestWithBucketID(http.MethodPost, endpoint, payload, endpoint, discordgo.WithContext(ctx), discordgo.WithRestRetries(0))
+		return err
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to post message: %w", err)
 	}
