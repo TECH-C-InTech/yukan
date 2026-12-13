@@ -2,8 +2,10 @@ package discord
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,29 @@ type Collector struct {
 const (
 	fallbackNoMessages = "過去24時間のメッセージはありません"
 )
+
+type skipReason int
+
+const (
+	notSkipped skipReason = iota
+	skippedForbidden
+	skippedNotFound
+)
+
+func skipReasonOf(err error) skipReason {
+	var restErr *discordgo.RESTError
+	if !errors.As(err, &restErr) || restErr.Response == nil {
+		return notSkipped
+	}
+	switch restErr.Response.StatusCode {
+	case http.StatusForbidden:
+		return skippedForbidden
+	case http.StatusNotFound:
+		return skippedNotFound
+	default:
+		return notSkipped
+	}
+}
 
 // Collect gathers messages from the target guild within the edition window.
 func (c *Collector) Collect(ctx context.Context, guildID, botID string, edition summary.Edition) (summary.CollectorResult, error) {
@@ -63,12 +88,14 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string, edition 
 		appendChannel(ch)
 	}
 
-	if threads, err := c.Session.GuildThreadsActive(guildID); err == nil && threads != nil {
-		for _, th := range threads.Threads {
+	activeThreads, err := c.Session.GuildThreadsActive(guildID)
+	if err != nil {
+		return empty, fmt.Errorf("アクティブなスレッド一覧の取得に失敗しました: %w", err)
+	}
+	if activeThreads != nil {
+		for _, th := range activeThreads.Threads {
 			appendChannel(th)
 		}
-	} else if err != nil {
-		slog.WarnContext(ctx, "failed to fetch active threads", "error", err)
 	}
 
 	for _, ch := range baseChannels {
@@ -77,7 +104,10 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string, edition 
 		}
 		threads, err := c.Session.ThreadsArchived(ch.ID, nil, 100)
 		if err != nil {
-			slog.WarnContext(ctx, "failed to fetch archived threads", "channel_id", ch.ID, "error", err)
+			if skipReasonOf(err) == notSkipped {
+				return empty, fmt.Errorf("アーカイブ済みスレッド一覧の取得に失敗しました (channel=%s): %w", ch.ID, err)
+			}
+			slog.InfoContext(ctx, "skipped archived threads of an unreadable channel", "channel_id", ch.ID, "error", err)
 			continue
 		}
 		if threads == nil {
@@ -116,7 +146,7 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string, edition 
 	}
 
 	sem := make(chan struct{}, c.MaxConcurrency)
-	var skippedCount atomic.Int32
+	var forbiddenCount, notFoundCount atomic.Int32
 
 	for idx, ch := range channels {
 		if ch == nil || !isTextChannel(ch.Type) {
@@ -134,14 +164,17 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string, edition 
 			}
 			defer func() { <-sem }()
 
-			digest, skipped, err := c.collectChannel(ctx, guildID, botID, edition, channel, parentNames, memberNames)
+			digest, reason, err := c.collectChannel(ctx, guildID, botID, edition, channel, parentNames, memberNames)
 			if err != nil {
 				setErr(err)
 				cancel()
 				return
 			}
-			if skipped {
-				skippedCount.Add(1)
+			switch reason {
+			case skippedForbidden:
+				forbiddenCount.Add(1)
+			case skippedNotFound:
+				notFoundCount.Add(1)
 			}
 			if digest == nil {
 				return
@@ -172,10 +205,11 @@ func (c *Collector) Collect(ctx context.Context, guildID, botID string, edition 
 	fallback := fallbackMessage(totalCollectedMsgs)
 
 	return summary.CollectorResult{
-		Digests:         digests,
-		FallbackText:    fallback,
-		TotalMessages:   totalCollectedMsgs,
-		SkippedChannels: int(skippedCount.Load()),
+		Digests:          digests,
+		FallbackText:     fallback,
+		TotalMessages:    totalCollectedMsgs,
+		SkippedForbidden: int(forbiddenCount.Load()),
+		SkippedNotFound:  int(notFoundCount.Load()),
 	}, nil
 }
 
@@ -186,23 +220,25 @@ func fallbackMessage(total int) string {
 	return ""
 }
 
-func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, edition summary.Edition, ch *discordgo.Channel, parentNames map[string]string, memberNames *nameCache) (*summary.ChannelDigest, bool, error) {
+func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, edition summary.Edition, ch *discordgo.Channel, parentNames map[string]string, memberNames *nameCache) (*summary.ChannelDigest, skipReason, error) {
 	displayName := channelDisplayName(ch, parentNames)
 
 	collected := make([]summary.MessageDigest, 0, c.FetchLimit)
 	beforeID := ""
-	failedFetch := false
 
 	for {
 		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+			return nil, notSkipped, ctx.Err()
 		}
 
 		page, err := fetchMessages(ctx, c.Session, ch.ID, c.FetchLimit, beforeID, "")
 		if err != nil {
-			slog.WarnContext(ctx, "failed to fetch channel messages", "channel_id", ch.ID, "error", err)
-			failedFetch = true
-			break
+			reason := skipReasonOf(err)
+			if reason == notSkipped {
+				return nil, notSkipped, fmt.Errorf("チャンネル %s のメッセージの取得に失敗しました: %w", ch.ID, err)
+			}
+			slog.InfoContext(ctx, "skipped an unreadable channel", "channel_id", ch.ID, "error", err)
+			return nil, reason, nil
 		}
 		if len(page.ids) == 0 {
 			break
@@ -242,11 +278,11 @@ func (c *Collector) collectChannel(ctx context.Context, guildID, botID string, e
 		beforeID = page.ids[len(page.ids)-1]
 	}
 
-	if failedFetch || len(collected) == 0 {
-		return nil, failedFetch, nil
+	if len(collected) == 0 {
+		return nil, notSkipped, nil
 	}
 
-	return &summary.ChannelDigest{Name: displayName, Messages: collected}, false, nil
+	return &summary.ChannelDigest{Name: displayName, Messages: collected}, notSkipped, nil
 }
 
 func channelDisplayName(ch *discordgo.Channel, parentNames map[string]string) string {
